@@ -174,90 +174,318 @@ the target design in full.
 
 ### 2.2 Implemented systems
 
-The eight systems below are how this plan builds each capability of
-the Shell. Each entry is the complete design in miniature; the
-section named at the end carries the full specification.
+The eight systems below are what this plan builds. Each entry gives
+the design, the concrete components and data structures, the main
+flows, and the edge cases that are handled — the section named at
+the end of each entry carries the full specification.
 
-**Game library.** A Room-backed library (`games` table, Appendix
-A.3) behind `LibraryRepository`, rendered by the library screen
-with search, sort, engine badges, and per-game state
-(Ready/LinkOnly/Broken/Missing). Games enter the library by
-in-place registration: folder scan with engine detection
-(Ren'Py/Cocos/Unity/generic), executable ranking, SHA-256 dedupe,
-and optional in-place archive extraction beside the archive.
-Per-game metadata, cover art, profile, and logs live in a
-`.nexarch/` sidecar inside the game folder, so the library entry
-and everything about the game travel together; payload files are
-never copied. The file browser creates entries from any folder
-containing an executable, and re-link restores entries whose
-folders moved. → §7.1, §7.2, §7.4, §8, §9, §10, Appendix A.3.
+#### 2.2.1 Game library
 
-**Game loading parameters.** Every launch is described by one
-immutable `SessionParams` value composed by `LaunchFactory`:
-absolute executable path, working directory, sandbox root (always
-the residing folder, so guest saves land beside the game),
-argument list with `%EXE%`/`%DIR%` expansion, environment
-overrides, and the profile snapshot (preset + step budget +
-resolution scale). `nativeCreate` receives the bundle as a frozen
-`key=value` wire array (Appendix A.1) alongside the surface, and
-the bridge loads exactly that game — nothing is defaulted
-Rust-side. Live adjustments (step budget, audio gate) go through
-dedicated setters. → §11, §4.3, Appendix A.1–A.2.
+**Design.** The library is a Room database (`games` table,
+Appendix A.3) exposed to the UI as immutable `StateFlow<List<Game>>`
+through a single `LibraryRepository`. Every game is identified
+three ways that must agree: a UUID primary key, its residing
+folder (absolute real path), and the SHA-256 of its executable.
+The residing folder is the ground truth — the row is a managed
+view over a folder the user owns, and the per-game sidecar
+`.nexarch/` inside that folder (`profile.json`, `cover.png`,
+`logs/`) is the only thing the Shell ever writes besides guest
+saves the game itself produces. Payload files are never copied,
+moved, or hashed into app storage; hashing is read-only and only
+for dedupe/re-link identity.
 
-**UI structure.** One `ComponentActivity` hosts a Compose
-`NavHost`: Library → Details → Play, plus Import, Browse,
-Settings, Diagnostics, Onboarding. Each destination has a
-ViewModel exposing one immutable `StateFlow` of UI state; the
-play destination hosts the existing `NexView` surface via
-`AndroidView`, retaining its Choreographer frame loop and touch
-forwarding. Rotation is handled by configuration-change tolerance
-plus the bridge resize path, so the session survives rotation and
-the library works in portrait. → §3.3–3.5, §5, §6, §7.
+**Components.**
 
-**Settings storage.** Global preferences live in DataStore
-(`SettingsRepository`) covering the full catalogue: default
-profile and step budget, resolution scale, input mode, audio,
-HUD, log level/retention, rotation, environment overrides.
-Per-game profiles live in the sidecar `profile.json`, seeded from
-engine-aware presets (Low 20k / Medium 60k / High 120k steps per
-frame) at registration and editable per game; both layers survive
-process death, and out-of-range values clamp at read time.
-→ §15, §10.3, §7.7.
+| Piece | Role |
+|---|---|
+| `GameEntity` / `GameDao` | Row + queries: observe-all (by last-played/title/size/added), by-id, by-exe-hash, search by title (`LIKE`, debounced in UI) |
+| `domain/model/Game.kt` | Immutable domain object mapped from the entity; carries `state` and engine kind |
+| `GameFileStore` | Owns the `.nexarch/` sidecar: atomic small-file writes (temp + rename), cover storage, log directory creation |
+| `LibraryViewModel` | Search query, sort mode, removal flow; stat-sweep results folded into entity states |
 
-**Permissions.** In-place playback runs on real filesystem paths,
-so the Shell's storage grant is all-files access, acquired during
-onboarding via the system settings intent with an in-app rationale
-screen. SAF pickers are used to discover folders; their tree URIs
-are converted to real paths (including SD-card volume mapping)
-and persisted for re-resolution. Refusing the grant switches to a
-fully designed degraded mode: app-private library, SAF trees, and
-in-app explanation banners, with a permanent Settings row to grant
-later. → §14, §7.9, §14.5 version matrix.
+**States and transitions.** `READY` (folder + exe present and
+hash-checked at last sweep), `LINK_ONLY` (registered via SAF tree
+without all-files access; playable while the resolved path
+resolves), `BROKEN` (folder exists, chosen exe missing — details
+screen offers "Choose executable…"), `MISSING` (folder itself gone
+— details offers re-link). Transitions happen on: registration
+(→Ready), library-load stat sweep, details-open recheck, and
+failed launch. State is always paired with icon + text in UI,
+never colour alone.
 
-**Audio.** `AudioEngine` owns a streaming `AudioTrack`
-(USAGE_GAME) on its own thread, continuously draining the bridge
-mixer ring (`nativeReadAudio`/`nativeAudioAvailable`) into
-~90 ms buffers, with pause/flush handling on underrun, mute via
-`nativeSetAudioEnabled`, audio-focus integration, and underrun
-counters feeding session telemetry and diagnostics. → §13, §11.2.
+**Flows.**
 
-**Build identity.** The application builds as `dev.nexarch`
-(namespace and applicationId alike), the legacy `dev.cpugfx`
-sources and `gfx-android` crate leave the Android build, and the
-`cargoNdk` task builds exactly one target —
-`nexarch-android-bridge` — into `jniLibs`, with per-variant debug/
-release profiles, 16 KB page-size alignment, R8 keep rules for the
-single JNI facade, and env-injected release signing. → §18.
+- *Register (folder):* resolve path → bounded walk (depth ≤ 12,
+  ≤ 50 000 entries) → engine detection + exe ranking → user
+  confirms exe/title/profile in the wizard → dedupe by exe hash
+  (collision offers "open existing" or "register anyway") →
+  insert row + create sidecar with preset-seeded `profile.json`.
+  Atomic at DB level; a crash between row and sidecar reconciles
+  on next launch by recreating the sidecar from the row.
+- *Register (archive):* extract in place into
+  `<archive dir>/<stem>/` via a sibling staging folder with
+  atomic rename (§8.5), then the folder flow above.
+- *Remove:* "Remove entry only" deletes the row, touches nothing
+  on disk. "Remove entry and files" is a guarded destructive path
+  (§10.4): double confirm, path sanity (not a storage root,
+  contains the registered exe, not an ancestor of another game).
+- *Re-link:* picker → scan → exe-hash match ⇒ one-tap restore;
+  mismatch ⇒ fresh registration carrying over profile + cover.
 
-**Diagnostics.** A log pump drains the bridge ring buffer into
-per-session sidecar logs; every launch writes a session-history
-row (duration, guest exit code, presented verdict, frames, steps,
-profile, failure code); the play screen shows a telemetry HUD and
-titled failure cards (including the no-frame watchdog verdict
-"Did not display"); the diagnostics screen browses history, tails
-logs in chunks, and exports a self-contained bundle (sessions,
-logs, profile, device info) via SAF or share sheet. Shell crashes
-leave tombstone files harvested by the same export. → §16, §7.8, §10.2.
+**Edge cases.** Two entries may share one folder with different
+executables/profiles (allowed, badged). A folder deleted by hand
+becomes `Missing`, never a crash. Walk caps protect against
+pathological trees; beyond caps the scan warns and samples
+root-biased for exe detection.
+
+#### 2.2.2 Game loading parameters
+
+**Design.** A launch is fully described before any native code
+runs: one immutable `SessionParams` produced by `LaunchFactory`
+from `Game` + `GameProfile` + global `Settings`. The bridge
+receives the bundle as a frozen `key=value` string array
+(Appendix A.1) in the same call that creates the session, so the
+Rust side loads exactly the requested game — executable, working
+directory, sandbox, arguments, environment, profile snapshot —
+with no Rust-side defaults to stay in sync. Post-create setters
+(`nativeSetStepBudget`, `nativeSetAudioEnabled`) handle live
+changes only.
+
+**The bundle.**
+
+| Wire key | Source | Rule |
+|---|---|---|
+| `exe` | game row | absolute path = residing folder + `exeRelPath` |
+| `workdir` | game row | residing folder; also the guest current directory |
+| `sandbox` | derived | always equals `workdir` (in-place; Decision D5) |
+| `title` | game row | user title; engine dialogue/fallback use |
+| `profile.preset` | profile | 0 Low / 1 Medium / 2 High |
+| `profile.steps` | profile | step budget snapshot at create |
+| `res.scale` | profile | 0.25–1.0 surface scale |
+| `arg.N` | profile args | ordered, `%EXE%`/`%DIR%` expanded by `LaunchFactory`; indexed so empty args survive |
+| `env.NAME` | settings ⊕ profile env | profile wins on key collision; applied at create only |
+
+**Flow.** Details/Play tap → `LaunchFactory.build()` (pure Kotlin,
+unit-tested) → `SessionHandle.create(surface, params, w, h, hz)` →
+`NexBridge.nativeCreate` → bridge parses params (missing
+`exe`/`workdir`/`sandbox` ⇒ error 2, Appendix A.2), maps sandbox to
+the engine's `C:\` root, loads the PE, returns the session token
+(or 0 + `nativeLastError`). Ephemeral browser runs build the same
+bundle from global defaults with no library row.
+
+**Edge cases.** Relative exe paths are canonicalised before
+sending (folder moves between composition and create surface as a
+load error, never a wrong-game launch). Argument token expansion
+happens once, in Kotlin, so Rust never interprets `%...%` syntax.
+Environment keys are validated (`[A-Za-z_][A-Za-z0-9_]*`) at save
+time in the profile editor, and re-validated defensively in
+`LaunchFactory`.
+
+#### 2.2.3 UI structure
+
+**Design.** One `ComponentActivity` (`MainActivity`) hosts a
+Compose `NavHost`; there is exactly one activity, one back stack,
+and one session owner. Navigation graph and owners:
+
+| Route | Args | ViewModel | Notes |
+|---|---|---|---|
+| `library` (start) | — | `LibraryViewModel` | grid/list, search, stat-sweep on load |
+| `details/{gameId}` | gameId | `GameDetailsViewModel` | Play, profile summary, re-link/remove |
+| `play/{gameId}` | gameId (or ephemeral payload ref) | `PlayViewModel` | `NexView` via `AndroidView`; back opens menu, never exits |
+| `import` | optional source URI | `ImportViewModel` | 4-step wizard (§7.3), internal step state |
+| `browse` | mode (run/pick), return target | `BrowseViewModel` | folder stack in SavedState |
+| `settings` | — | `SettingsViewModel` | global groups (§7.7) |
+| `settings/profile/{gameId}` | gameId or `default` | same | profile editor (§7.7) |
+| `diagnostics/{gameId?}` | optional gameId | `DiagnosticsViewModel` | history, log viewer, export (§7.8) |
+| `onboarding` | — | (stateless + Settings write) | first run only, then redirected to library |
+
+**State pattern.** One immutable `StateFlow<UiState>` per screen
+(loading / content / empty / error as data, not view visibility
+toggles) plus a `SharedFlow<Effect>` for one-shot events
+(snackbars, navigation). Play adds a telemetry flow polled at
+250 ms (configurable) for HUD and session rows. Wizard step,
+browse path, and search query live in `SavedStateHandle` so
+rotation/process recreation restores place without restoring
+work-in-flight (extraction lives in the service, §17).
+
+**Session hosting.** The play destination owns `NexView` exactly
+as the current prototype does: surface callbacks drive
+create/resize/destroy, `Choreographer` drives `nativeFrame`,
+touch forwards with action codes 0/1/2. Rotation uses the
+manifest `configChanges` set plus `nativeResize` — the session is
+not recreated for size changes. Activity pause/resume forwards to
+`SessionHandle` (pause stops frames + audio; resume restarts
+both). Back-stack rule: Play is `singleTop`; leaving it via the
+menu destroys the session and writes the session row before
+popping.
+
+**Edge cases.** Deep links (`nexarch://play/{id}`) and
+`ACTION_VIEW` intents land in `MainActivity.onNewIntent` and are
+forwarded to the NavHost after composition settles. Portrait
+library and landscape play coexist: orientation is a per-
+destination *preference* (profile `allow_rotation`), applied on
+entering/leaving Play, never a global lock.
+
+#### 2.2.4 Settings storage
+
+**Design.** Two tiers with one rule: globals seed, per-game
+overrides. Tier 1 is DataStore Preferences behind
+`SettingsRepository` exposing `Flow<Settings>` (one immutable
+snapshot data class) plus typed setters. Tier 2 is the sidecar
+`profile.json` per game (§10.3), created at registration from
+engine-aware presets and edited per game. Resolution at launch:
+`LaunchFactory` merges tier 2 over tier 1; stored values are
+clamped to their ranges at read time (hand-edited files and app
+downgrades degrade to clamped values + a diagnostics note, never
+a crash or a silent full reset).
+
+**Presets (the seeded tier-2 defaults).**
+
+| Preset | Steps/frame | Resolution | Typical engines |
+|---|---|---|---|
+| Low | 20 000 | 0.75 | Cocos defaults, weak devices |
+| Medium | 60 000 | 1.0 | Ren'Py, Unity, generic default |
+| High | 120 000 | 1.0 | demanding D3D11 titles on flagship SoCs |
+
+**`profile.json` shape** (schema-versioned, §10.5): `schema`,
+`preset`, `step_budget`, `resolution_scale`, `input_mode`,
+`touch_layout` (M5 editor JSON), `audio_enabled`, `args[]`,
+`env{}` — example and full key catalogue in §15. Unknown-newer
+schema ⇒ defaults + in-app notice. Writes are atomic
+(temp+rename in the sidecar), so a kill mid-write leaves the last
+good profile intact.
+
+**Editors.** Settings screen groups (Library / Play / Input /
+Audio / Diagnostics / Advanced / About) render from the §15.1
+catalogue via one `SettingRow` component family (switch, slider
+with numeric summary, list picker, text-lines editor for
+args/env). Reset-to-defaults exists per group and per game,
+always behind a confirm dialog.
+
+#### 2.2.5 Permissions
+
+**Design.** The grant model follows from in-place playback: the
+engine opens game files by real path at native speed, so the
+primary grant is **all-files access**
+(`MANAGE_EXTERNAL_STORAGE`, Android 11+; `WRITE_EXTERNAL_STORAGE`
+runtime grant below API 30). SAF is a *discovery* mechanism (pick
+folders/archives) whose tree URIs are converted to real paths by
+`Paths.resolveTreeUri`: volume `primary` →
+`/storage/emulated/0/`, SD UUID volumes → `/storage/<uuid>/`,
+then canonicalise + verify readable. Persistable tree-URI grants
+are kept alongside the resolved path in the DB (`treeUri` column)
+for re-resolution after media changes and for degraded mode.
+
+**Grant state machine.** `UNKNOWN → RATIONALE_SHOWN → SYSTEM_SETTINGS
+→ GRANTED | REFUSED`. Onboarding page 2 runs the first three
+states; refusal lands in degraded mode (below) with the library
+still fully usable. `Environment.isExternalStorageManager()` is
+the single source of truth, re-checked on resume — revocation in
+system settings is detected on next foreground, never assumed.
+
+**Degraded mode (grant refused).** Designed subset, bannered in
+library/browser: app-private extraction target for archives,
+SAF-granted trees browsable/playable via resolved paths, writes
+outside granted trees fail with a titled `SourceUnreachable`
+(naming the missing grant), and a permanent Settings row offers
+one-tap return to the system grant screen. No feature silently
+no-ops; every limitation is visible and has a next action.
+
+**Version behaviour.** Branching is isolated in `Paths`
+(SDK < 30 permission path, 33+ notification request at first
+import, 34+ foreground-service rules) — the version matrix is
+§14.5. No `READ_MEDIA_*` permissions: with all-files access they
+add denial surfaces without adding capability.
+
+#### 2.2.6 Audio
+
+**Design.** The bridge already exposes the producer side
+(`nativeReadAudio`, `nativeAudioAvailable`); `AudioEngine`
+implements the consumer: one streaming `AudioTrack` per play
+session, a dedicated drain thread, and strict lifecycle coupling
+to the session (created with it, torn down with it, silent within
+one pause).
+
+**Configuration.** `AudioAttributes(USAGE_GAME,
+CONTENT_TYPE_MUSIC)`, `MODE_STREAM`, PCM16 at the mixer rate
+reported by the bridge (default 44 100 Hz), channel count per
+bridge config, buffer = `minBufferSize × 2` (~90 ms; halved by the
+Low-latency class setting). Requests transient audio focus at
+session start, abandons at destroy.
+
+**Drain loop.** While audible: poll `nativeAudioAvailable()`;
+when > 0, `nativeReadAudio` into a reused 8 192-sample buffer and
+`AudioTrack.write(..., WRITE_BLOCKING)`; when empty, pause the
+track (no busy-spin, no stale audio after underruns). Mute =
+`nativeSetAudioEnabled(false)` (mixer drops work; consumer idles;
+unmute is instant, no restart). Activity pause stops generation
+at the source via `nativePause` and parks the consumer.
+
+**Accounting.** Underruns/frames-read/frames-dropped are fetched
+via `nativeAudioStats` into telemetry: HUD indicator, session
+row, and the §16.3 "audio is stuttering at this quality" verdict
+with a profile suggestion when sustained on High. Verification is
+an instrumented tone-drain test (§13.3).
+
+#### 2.2.7 Build identity
+
+**Design.** One identity everywhere: Gradle `namespace` and
+`applicationId` are both `dev.nexarch`, matching the live
+activity's package, so manifest, R8 keeps, FileProvider authority
+(`<applicationId>.fileprovider`), and JNI class paths
+(`dev.nexarch.bridge.NexBridge`) all agree by construction. The
+legacy `dev.cpugfx` Kotlin sources and the `gfx-android` crate
+leave the Android build in M0; the native build produces exactly
+one library, `libnexarch_android_bridge.so`, arm64-v8a only (the
+engine has no 32-bit fallback — documented on the onboarding
+About page and enforced by `abiFilters`).
+
+**Build pipeline.** The `cargoNdk` Gradle Exec task (retained
+from the current build) runs per AGP variant — debug profile for
+`debug`, `--release` for `release` — with
+`RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384` for 16 KB
+page-size devices, output into `jniLibs`, skippable via
+`-PskipCargo` for UI-only iteration. Dependencies are pinned in
+a version catalog (Compose BOM, Room+KSP, DataStore,
+Navigation, Coroutines). Release: R8 with the §18.4 keep block
+(single-facade JNI keeps), `extractNativeLibs=false`, signing
+injected from env/CI secrets (never committed), artifacts
+uploaded by CI per commit. Full listings: §18, Appendix I.1.
+
+#### 2.2.8 Diagnostics
+
+**Design.** Four signals, one pipeline: bridge log ring
+(`nativeDrainLog`), session telemetry (`nativeTelemetry`), Room
+session rows, and the Shell's own event log converge in
+`DiagnosticsStore` (sidecar `logs/` per game, rotated and
+capped) and surface in exactly three places — the play screen
+(HUD + failure cards), the diagnostics screen (history + log
+viewer), and the export bundle (zip via SAF/share). The honesty
+rule: a session that presented no frame is recorded and labelled
+"Did not display" — success is never claimed beyond evidence.
+
+**Pipeline.** `LogPump` (IO dispatcher coroutine) drains the ring
+every 500 ms while a session is active into
+`.nexarch/logs/<sessionId>.log` (current session) alongside
+`last-session.log`; retention prunes by `log_keep_days`, oldest
+first, never the current session or a fresh failure log. At
+session end `PlayViewModel` writes the `PlaySessionEntity` row:
+times, guest exit code, presented flag, frames, steps, API
+calls, profile snapshot, failure code/file. The viewer tails
+files in 64 KiB chunks with paging — unbounded logs never enter
+memory.
+
+**Verdicts (user-facing, §16.3).** Load failure (with PE
+readout), guest-exited-immediately (with code), running-but-not-
+drawn (10 s watchdog on zero presented frames), stuck (5 s of
+zero step advance), sustained audio underruns, storage-vanished
+mid-play. Each renders as a titled card with evidence attached
+(log tail + telemetry snapshot) and a next action. Shell-process
+crashes write tombstone files (§16.5) that the next launch
+surfaces as one-time recovery + diagnostics link, and the export
+bundle — sessions JSON, capped logs, profile copy, device info,
+tombstones if any — is the single artifact a bug report needs.
+No game payload ever enters an export.
 
 ### 2.3 Assets worth keeping verbatim
 
