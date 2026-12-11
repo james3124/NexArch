@@ -8,7 +8,6 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -674,26 +673,43 @@ private fun PlaySession(
                     .pointerInput(launched) {
                         // Tap = click; long-press hold = mouse-down
                         // hold on pointer 0 (§12.1). detectTapGestures
-                        // has no release callback in this Compose
-                        // version, so drive it from the raw stream:
-                        // release within 500 ms = tap click; still
-                        // held at 500 ms = mouse down until release.
+                        // has no release callback and
+                        // waitForUpOrCancellation is restricted-scope
+                        // only in this Compose version, so drive it
+                        // from the raw stream with uptime checks:
+                        // release <500 ms = tap click; held >=500 ms
+                        // = mouse down at threshold, up at release.
                         awaitPointerEventScope {
                             while (true) {
                                 val first = awaitPointerEvent()
                                 val downChange = first.changes
                                     .firstOrNull { it.changedToDown() } ?: continue
                                 downChange.consume()
-                                val up = kotlinx.coroutines.withTimeoutOrNull(500) {
-                                    waitForUpOrCancellation()
-                                }
-                                if (up == null) {
-                                    sendTouch(0, 0)
-                                    waitForUpOrCancellation()
-                                    sendTouch(1, 0)
-                                } else {
-                                    sendTouch(0, 0)
-                                    sendTouch(1, 0)
+                                val downTime = downChange.uptimeMillis
+                                var held = false
+                                var finished = false
+                                while (!finished) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes
+                                        .firstOrNull { it.id == downChange.id } ?: continue
+                                    if (!held &&
+                                        event.changes.firstOrNull()?.uptimeMillis
+                                            ?.let { it - downTime >= 500L } == true
+                                    ) {
+                                        held = true
+                                        sendTouch(0, 0)
+                                    }
+                                    if (!change.pressed) {
+                                        if (held) {
+                                            sendTouch(1, 0)
+                                        } else {
+                                            sendTouch(0, 0)
+                                            sendTouch(1, 0)
+                                        }
+                                        finished = true
+                                    } else {
+                                        change.consume()
+                                    }
                                 }
                             }
                         }
