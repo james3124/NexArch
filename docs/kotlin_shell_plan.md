@@ -156,9 +156,9 @@ doing all Windows translation underneath.
 
 ## 2. Current state audit
 
-Everything below is the verified state of `cpu/android` today. The
-plan references these items by name; Phase 0 (Section 20) cleans up
-the items marked as debt.
+Everything below is the verified state of `cpu/android` today: what
+exists, and what this plan keeps from it. Sections 3 onward specify
+the target design in full.
 
 ### 2.1 What exists
 
@@ -172,36 +172,7 @@ the items marked as debt.
 | Manifest | `AndroidManifest.xml` | Single activity `dev.nexarch.NexActivity`, fullscreen material theme, landscape-locked, `configChanges` handled manually. No permissions declared. Vulkan feature optional. |
 | CI | `.github/workflows/ci.yml` android job | Installs NDK 27.2 + cargo-ndk, `cargo ndk build --release`, then `./gradlew assembleDebug`. Depends on the rust job. |
 
-### 2.2 Current limitations of the prototype (replaced by this plan)
-
-1. **No library.** The game list is a hardcoded `listOf(Game(...))`
-   in `NexActivity`. There is no persistence, no import, no file
-   access at all.
-2. **No game loading parameter.** `nativeCreate(surface, w, h, hz)`
-   starts a session but the Kotlin side passes no executable path,
-   working directory, sandbox root, or arguments. What game the
-   bridge runs today is whatever the Rust side defaults to.
-3. **No UI toolkit structure.** Raw Views widgets in code; no
-   resources beyond `strings.xml`; no navigation; the menu is an
-   overlay `LinearLayout` hidden on launch. Nothing survives
-   rotation by design (activity is landscape-locked instead).
-4. **No settings storage.** Profile choice lives only in a spinner
-   position. Nothing persists across process death.
-5. **No permissions story.** No `READ_MEDIA_*`, no SAF, no
-   `MANAGE_EXTERNAL_STORAGE` decision, no document-picker intents.
-6. **Audio is plumbed but not wired.** `nativeReadAudio` exists;
-   no `AudioTrack` consumer thread exists in Kotlin yet.
-7. **Namespace drift.** `applicationId = dev.cpugfx` while the live
-   activity is `dev.nexarch` — harmless now, confusing forever if
-   left.
-8. **No diagnostics surface.** Engine log output has no path into
-   the app; a failing game currently fails silently to the user.
-9. **Release build is undebuggable-by-default.** Minification off
-   (fine), but there is no signing config, no R8 keep rules for JNI
-   methods (required the day minification turns on), and no
-   `android:extractNativeLibs` consideration for fast load times.
-
-### 2.3 Assets worth keeping verbatim
+### 2.2 Assets worth keeping verbatim
 
 - `NexView`'s surface lifecycle and Choreographer loop — correct
   shape; the Shell wraps it rather than rewriting it.
