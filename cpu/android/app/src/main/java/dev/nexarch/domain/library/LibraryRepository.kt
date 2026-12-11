@@ -67,4 +67,11 @@ interface LibraryRepository {
 
     /** Residing folders of all games (log pruning, diagnostics). */
     suspend fun gameFolders(): List<File>
+
+    /** Re-point a MISSING/BROKEN entry at a (moved) folder (M7). */
+    suspend fun relinkGame(gameId: String, folder: File): Game?
+
+    /** Re-point an entry after its folder was relocated (M7);
+     *  verifies the executable hash when one is stored. */
+    suspend fun relocateGame(gameId: String, newFolder: File): Game?
 }

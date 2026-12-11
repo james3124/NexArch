@@ -1,5 +1,6 @@
 package dev.nexarch.ui.library
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,29 +26,40 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavController
 import dev.nexarch.R
+import dev.nexarch.data.files.CoverStore
 import dev.nexarch.domain.library.GameSort
 import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.Game
 import dev.nexarch.domain.model.GameState
 import dev.nexarch.ui.theme.Dimens
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /** Library grid (plan §7.1). Thin-registration source picking walks
  *  through the browser in pick mode; the picked folder returns via
  *  the previous back-stack entry's savedStateHandle. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(navController: NavController, repository: LibraryRepository) {
+fun LibraryScreen(
+    navController: NavController,
+    repository: LibraryRepository,
+    coverStore: CoverStore,
+) {
     val viewModel = remember(repository) { LibraryViewModel(repository) }
     DisposableEffect(viewModel) {
         onDispose { viewModel.clear() }
@@ -140,6 +152,7 @@ fun LibraryScreen(navController: NavController, repository: LibraryRepository) {
                     items(visible, key = { it.id }) { game ->
                         GameCard(
                             game = game,
+                            coverStore = coverStore,
                             onClick = { navController.navigate("details/${game.id}") },
                         )
                     }
@@ -150,7 +163,16 @@ fun LibraryScreen(navController: NavController, repository: LibraryRepository) {
 }
 
 @Composable
-private fun GameCard(game: Game, onClick: () -> Unit) {
+private fun GameCard(game: Game, coverStore: CoverStore, onClick: () -> Unit) {
+    val cover by produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        game.id,
+        game.folderPath,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            coverStore.loadCover(File(game.folderPath))
+        }
+    }
     Card(onClick = onClick) {
         Column(modifier = Modifier.padding(Dimens.spacingMd)) {
             Box(
@@ -159,11 +181,21 @@ private fun GameCard(game: Game, onClick: () -> Unit) {
                     .height(72.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = game.engineKind.label.take(1),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                val bitmap = cover
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Text(
+                        text = game.engineKind.label.take(1),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             Text(
                 text = game.title,

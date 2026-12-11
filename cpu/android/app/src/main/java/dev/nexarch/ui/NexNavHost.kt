@@ -113,12 +113,13 @@ fun NexNavHost() {
 
     NavHost(navController = navController, startDestination = "library") {
         composable("library") {
-            LibraryScreen(navController, container.libraryRepository)
+            LibraryScreen(navController, container.libraryRepository, container.coverStore)
         }
         composable("details/{gameId}") { entry ->
             GameDetailsScreen(
                 navController = navController,
                 repository = container.libraryRepository,
+                coverStore = container.coverStore,
                 gameId = entry.arguments?.getString("gameId").orEmpty(),
             )
         }
@@ -145,19 +146,33 @@ fun NexNavHost() {
             )
         }
         composable(
-            route = "browse?pick={pick}",
+            route = "browse?pick={pick}&action={action}&target={target}",
             arguments = listOf(
                 navArgument("pick") {
                     type = NavType.BoolType
                     defaultValue = false
                 },
+                navArgument("action") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                },
+                navArgument("target") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                },
             ),
         ) { entry ->
+            val action = entry.arguments?.getString("action").orEmpty()
             FileBrowserScreen(
                 pick = entry.arguments?.getBoolean("pick") ?: false,
                 onPicked = { file ->
+                    val key = when (action) {
+                        "relink" -> "relink_folder"
+                        "relocate" -> "relocate_dest"
+                        else -> "picked_folder"
+                    }
                     navController.previousBackStackEntry?.savedStateHandle
-                        ?.set("picked_folder", file.absolutePath)
+                        ?.set(key, file.absolutePath)
                     navController.popBackStack()
                 },
                 onBack = { navController.popBackStack() },

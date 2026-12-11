@@ -26,7 +26,7 @@ NexArch/
 │   │   ├── logging/           bounded trace log
 │   │   ├── nexarch-core/      session orchestration
 │   │   └── gfx-*/             existing CPU-only software renderer
-│   ├── android/               SurfaceView shell + JNI glue
+│   ├── android/               NexArch Shell (Kotlin app) + JNI glue
 │   ├── docs/                  renderer contracts and NexArch contracts
 │   └── tests/                 unit and golden-image tests
 ├── assets/                    compatibility data, profiles, shader/texture assets
@@ -50,6 +50,23 @@ cargo test --workspace --all-targets
 
 Android artifacts are built by GitHub Actions only; do not build a full APK
 locally.
+
+## Android Shell
+
+`cpu/android/` contains **NexArch Shell**, the Kotlin Android app
+(`dev.nexarch`) that carries the engine to a phone or tablet: a game
+library, in-place import (folder / ZIP / single executable — games
+stay where they live and play from their own folders), per-game
+profiles, touch/gamepad/keyboard input, audio, and tap-to-export
+diagnostics. Everything a user does is in the app's UI; no commands
+to type. The full design is `docs/kotlin_shell_plan.md`.
+
+APKs are built by GitHub Actions only:
+
+- every push to `main` runs the `ci` workflow (host tests + JVM unit
+  tests + `assembleDebug`/`assembleRelease`, uploaded as artifacts);
+- tagging `v*` (or dispatching `release`) builds the release APK and
+  publishes a GitHub release (signed when keystore secrets are set).
 
 ## Current scope
 

@@ -84,6 +84,13 @@ jobs:
         run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release
         working-directory: cpu
 
+      - name: verify 16KB page alignment
+        run: |
+          SO=$(find android/app/src/main/jniLibs -name "libnexarch_android_bridge.so" | head -1)
+          test -n "$SO"
+          readelf -lW "$SO" | grep -E "LOAD.*0x4000" >/dev/null
+        working-directory: cpu
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: gradle assemble

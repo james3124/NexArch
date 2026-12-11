@@ -1,10 +1,12 @@
 package dev.nexarch.ui.details
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -20,14 +22,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import dev.nexarch.data.files.CoverStore
 import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.GameState
 import dev.nexarch.ui.library.formatBytes
 import dev.nexarch.ui.theme.Dimens
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /** Game details (plan §7.2): metadata, state banners, Play, remove.
  *  File deletion and re-link land with M2 (§8.9, §10.4). */
@@ -36,6 +47,7 @@ import dev.nexarch.ui.theme.Dimens
 fun GameDetailsScreen(
     navController: NavController,
     repository: LibraryRepository,
+    coverStore: CoverStore,
     gameId: String,
 ) {
     val viewModel = remember(repository) { GameDetailsViewModel(repository) }
@@ -43,6 +55,29 @@ fun GameDetailsScreen(
         onDispose { viewModel.clear() }
     }
     LaunchedEffect(gameId) { viewModel.load(gameId) }
+
+    // Folder results from the browser (re-link / relocate targets).
+    val detailsEntry = navController.currentBackStackEntry
+    LaunchedEffect(detailsEntry, viewModel) {
+        detailsEntry?.savedStateHandle
+            ?.getStateFlow<String?>("relink_folder", null)
+            ?.collectLatest { path ->
+                if (path != null) {
+                    detailsEntry.savedStateHandle["relink_folder"] = null
+                    viewModel.relink(path)
+                }
+            }
+    }
+    LaunchedEffect(detailsEntry, viewModel) {
+        detailsEntry?.savedStateHandle
+            ?.getStateFlow<String?>("relocate_dest", null)
+            ?.collectLatest { path ->
+                if (path != null) {
+                    detailsEntry.savedStateHandle["relocate_dest"] = null
+                    viewModel.relocate(path)
+                }
+            }
+    }
 
     val game by viewModel.game.collectAsState()
     var confirmRemove by remember { mutableStateOf(false) }
@@ -74,13 +109,41 @@ fun GameDetailsScreen(
                 .padding(Dimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
         ) {
+            val cover by produceState<android.graphics.Bitmap?>(
+                initialValue = null,
+                current.id,
+                current.folderPath,
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    coverStore.loadCover(File(current.folderPath))
+                }
+            }
+            cover?.let { bitmap ->
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                    contentScale = ContentScale.Crop,
+                )
+            }
             Text(current.title, style = MaterialTheme.typography.headlineMedium)
             if (current.state == GameState.MISSING) {
                 Text(
-                    text = "The game folder can't be found. Re-link arrives with the import wizard (next milestone).",
+                    text = "The game folder can't be found.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
+                Button(
+                    onClick = {
+                        navController.navigate(
+                            "browse?pick=true&action=relink&target=${current.id}",
+                        )
+                    },
+                ) {
+                    Text("Re-link folder")
+                }
             } else if (current.state == GameState.BROKEN) {
                 Text(
                     text = "Executable missing inside the game folder.",
@@ -108,6 +171,13 @@ fun GameDetailsScreen(
                 TextButton(onClick = { navController.navigate("diagnostics?gameId=${current.id}") }) {
                     Text("Diagnostics")
                 }
+                TextButton(
+                    onClick = {
+                        navController.navigate(
+                            "browse?pick=true&action=relocate&target=${current.id}",
+                        )
+                    },
+                ) { Text("Move game…") }
                 TextButton(onClick = { confirmRemove = true }) {
                     Text("Remove from library")
                 }
@@ -134,6 +204,57 @@ fun GameDetailsScreen(
                 TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
             },
         )
+    }
+
+    val relocateState by viewModel.relocateState.collectAsState()
+    when (val reloc = relocateState) {
+        is RelocateUiState.Running -> AlertDialog(
+            onDismissRequest = { viewModel.cancelRelocate() },
+            title = { Text("Moving game…") },
+            text = {
+                Column {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = {
+                            if (reloc.bytesTotal > 0) {
+                                reloc.bytesDone.toFloat() / reloc.bytesTotal
+                            } else {
+                                0f
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("${formatBytes(reloc.bytesDone)} / ${formatBytes(reloc.bytesTotal)}")
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelRelocate() }) { Text("Cancel") }
+            },
+        )
+        is RelocateUiState.Failed -> AlertDialog(
+            onDismissRequest = { viewModel.keepBothFolders() },
+            title = { Text("Move failed") },
+            text = { Text(reloc.message) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.keepBothFolders() }) { Text("OK") }
+            },
+        )
+        is RelocateUiState.AwaitingDeleteConfirm -> AlertDialog(
+            onDismissRequest = { viewModel.keepBothFolders() },
+            title = { Text("Move complete") },
+            text = {
+                Text("The game now lives in the new folder. Delete the original folder to free the space?")
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.deleteOriginalFolder() }) {
+                    Text("Delete original")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.keepBothFolders() }) { Text("Keep both") }
+            },
+        )
+        RelocateUiState.Idle -> Unit
     }
 }
 

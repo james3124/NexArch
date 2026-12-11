@@ -148,6 +148,13 @@ private fun PlaySession(
     }
     var hudOn by remember(hudDefault) { mutableStateOf(hudDefault) }
     var telemetry by remember { mutableStateOf(dev.nexarch.bridge.SessionTelemetry.EMPTY) }
+    var coverOffer by remember { mutableStateOf(false) }
+    var coverDone by remember { mutableStateOf(false) }
+    val coverExists by produceState(initialValue = false, game?.id) {
+        value = withContext(Dispatchers.IO) {
+            game?.let { container.coverStore.hasCover(File(it.folderPath)) } ?: false
+        }
+    }
 
     // --- input mode state (M5, plan §12) ----------------------------------
     val inputMode = profile?.inputMode ?: InputMode.Direct
@@ -251,6 +258,11 @@ private fun PlaySession(
                     "The game is running but nothing has been drawn yet. " +
                         "Open Diagnostics after exiting for details."
                 warnedNoFrame = true
+            }
+            if (next.presented && !coverOffer && !coverDone && !coverExists &&
+                game != null && settingsForRotation.autoCoverFromFirstFrame
+            ) {
+                coverOffer = true
             }
             if (next.steps == lastSteps && next.steps > 0) {
                 if (flatSinceMs == 0L) flatSinceMs = next.sessionMs
@@ -495,6 +507,26 @@ private fun PlaySession(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
+                }
+                if (coverOffer) {
+                    Button(
+                        onClick = {
+                            coverOffer = false
+                            coverDone = true
+                            val currentGame = game
+                            if (currentGame != null) {
+                                scope.launch(Dispatchers.IO) {
+                                    val bytes = NexBridge.nativeCaptureFrame(512, 512)
+                                    if (bytes.isNotEmpty()) {
+                                        container.coverStore.saveCapture(
+                                            File(currentGame.folderPath),
+                                            bytes,
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    ) { Text("Use this frame as cover") }
                 }
                 Text(
                     text = stringResource(R.string.play_stub_note),

@@ -24,13 +24,26 @@ android {
 
     buildTypes {
         release {
-            // Minification is enabled in M6 (plan §18.4) once the
-            // JNI keep rules land; until then ship unminified.
-            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            // Injected from CI secrets / local properties; absent
+            // values leave the config empty and AGP ships unsigned.
+            if (project.hasProperty("signingStoreFile")) {
+                storeFile = file(project.property("signingStoreFile") as String)
+                storePassword = project.property("signingStorePassword") as String
+                keyAlias = project.property("signingKeyAlias") as String
+                keyPassword = project.property("signingKeyPassword") as String
+            }
         }
     }
 

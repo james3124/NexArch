@@ -5,6 +5,7 @@ import dev.nexarch.data.db.PlaySessionDao
 import dev.nexarch.data.db.toDomain
 import dev.nexarch.data.db.toEntity
 import dev.nexarch.domain.model.FAILURE_PROCESS_DIED
+import dev.nexarch.data.files.CoverStore
 import dev.nexarch.data.files.GameProfileStore
 import dev.nexarch.domain.library.GameSort
 import dev.nexarch.domain.library.LibraryRepository
@@ -31,6 +32,7 @@ class LibraryRepositoryImpl(
     private val dao: GameDao,
     private val sessionsDao: PlaySessionDao,
     private val profileStore: GameProfileStore = GameProfileStore(),
+    private val coverStore: CoverStore = CoverStore(),
 ) : LibraryRepository {
 
     override fun observeGames(sort: GameSort): Flow<List<Game>> =
@@ -64,6 +66,7 @@ class LibraryRepositoryImpl(
             )
             dao.upsert(game.toEntity())
             writeSidecarProfile(folder)
+            runCatching { coverStore.ensureCoverFromIcon(folder, game.exeRelPath) }
             game
         }
 
@@ -96,6 +99,7 @@ class LibraryRepositoryImpl(
         )
         dao.upsert(game.toEntity())
         writeSidecarProfile(folder, presetName)
+        runCatching { coverStore.ensureCoverFromIcon(folder, exeRelPath) }
         game
     }
 
@@ -129,6 +133,41 @@ class LibraryRepositoryImpl(
 
     override suspend fun gameFolders(): List<File> =
         dao.observeAll().first().map { File(it.folderPath) }
+
+    override suspend fun relinkGame(gameId: String, folder: File): Game? =
+        withContext(Dispatchers.IO) {
+            val entity = dao.byId(gameId) ?: return@withContext null
+            val exe = File(folder, entity.exeRelPath).takeIf { it.isFile }
+                ?: pickExecutable(folder)
+                ?: return@withContext null
+            val rel = exe.relativeTo(folder).path.replace(File.separatorChar, '/')
+            val updated = entity.copy(
+                folderPath = folder.absolutePath,
+                treeUri = null,
+                exeRelPath = rel,
+                exeSha256 = sha256(exe),
+                state = GameState.READY.name,
+            )
+            dao.upsert(updated)
+            updated.toDomain()
+        }
+
+    override suspend fun relocateGame(gameId: String, newFolder: File): Game? =
+        withContext(Dispatchers.IO) {
+            val entity = dao.byId(gameId) ?: return@withContext null
+            val exe = File(newFolder, entity.exeRelPath)
+            if (!exe.isFile) return@withContext null
+            if (entity.exeSha256.isNotEmpty() && sha256(exe) != entity.exeSha256) {
+                return@withContext null
+            }
+            val updated = entity.copy(
+                folderPath = newFolder.absolutePath,
+                treeUri = null,
+                state = GameState.READY.name,
+            )
+            dao.upsert(updated)
+            updated.toDomain()
+        }
 
     override suspend fun profileFor(game: Game): GameProfile =
         withContext(Dispatchers.IO) {
