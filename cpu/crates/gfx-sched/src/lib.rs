@@ -475,6 +475,12 @@ mod tests {
         pool.shutdown();
         pool.shutdown();
         assert_eq!(pool.threads(), 0);
+        // Joined threads can linger briefly in /proc/self/task after
+        // join() returns; poll briefly instead of asserting instantly.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while worker_thread_count() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert_eq!(worker_thread_count(), 0);
         // A parallel_for after shutdown is a no-op rather than a hang.
         pool.parallel_for(8, 4, |_, _| panic!("must not run"));
