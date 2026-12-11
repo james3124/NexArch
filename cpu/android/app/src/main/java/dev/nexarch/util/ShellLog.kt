@@ -21,7 +21,7 @@ object ShellLog {
         val target = file ?: return
         runCatching {
             if (target.exists() && target.length() > MAX_BYTES) {
-                val tail = target.readBytes().takeLast((MAX_BYTES / 2).toInt())
+                val tail = target.readBytes().takeLast((MAX_BYTES / 2).toInt()).toByteArray()
                 target.writeBytes(tail)
             }
             target.appendText("${System.currentTimeMillis()} [$section] $message\n")

@@ -3,7 +3,6 @@ package dev.nexarch.ui.play
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,7 +66,6 @@ fun TouchControlsOverlay(
                     onButton = onButton,
                     onKeyButton = onKeyButton,
                     onDragTo = null,
-                    onScaleTo = null,
                     onTapSelect = null,
                 )
             }
@@ -88,8 +87,43 @@ fun TouchControlsEditor(
     var controls by remember { mutableStateOf(initial.controls) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     val selected = controls.firstOrNull { it.id == selectedId }
+    val selectedNow by rememberUpdatedState(selected)
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            // Pinch-to-scale (§7.6): two-finger distance ratio drives
+            // the selected control's scale. Observed at the root so
+            // it composes with per-control drag detectors.
+            .pointerInput(selectedId) {
+                awaitPointerEventScope {
+                    var initialDist = 0f
+                    var baseScale = 1f
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        val current = selectedNow
+                        if (pressed.size == 2 && current != null) {
+                            val dist = (pressed[0].position - pressed[1].position)
+                                .getDistance()
+                            if (initialDist == 0f) {
+                                initialDist = dist
+                                baseScale = current.scale
+                            } else if (dist > 0f) {
+                                val newScale = (baseScale * dist / initialDist)
+                                    .coerceIn(0.6f, 1.6f)
+                                controls = controls.map {
+                                    if (it.id == current.id) it.copy(scale = newScale).clamped()
+                                    else it
+                                }
+                            }
+                        } else {
+                            initialDist = 0f
+                        }
+                    }
+                }
+            },
+    ) {
         val maxWidthPx = constraints.maxWidth
         val maxHeightPx = constraints.maxHeight
         controls.forEach { control ->
@@ -106,11 +140,6 @@ fun TouchControlsEditor(
                     onDragTo = { fx, fy ->
                         controls = controls.map {
                             if (it.id == control.id) it.copy(x = fx, y = fy).clamped() else it
-                        }
-                    },
-                    onScaleTo = { scale ->
-                        controls = controls.map {
-                            if (it.id == control.id) it.copy(scale = scale).clamped() else it
                         }
                     },
                     onTapSelect = { selectedId = control.id },
@@ -232,7 +261,6 @@ private fun TouchControlView(
     onButton: (TouchControlKind, Boolean) -> Unit,
     onKeyButton: (Int, Boolean) -> Unit,
     onDragTo: ((Float, Float) -> Unit)?,
-    onScaleTo: ((Float) -> Unit)? = null,
     onTapSelect: (() -> Unit)?,
 ) {
     val latestControl by rememberUpdatedState(control)
@@ -263,32 +291,27 @@ private fun TouchControlView(
                 )
                 .pointerInput(control.id, control.kind, onDragTo != null) {
                     if (onDragTo != null) {
-                        // Editor (§7.6): one-finger drag repositions,
-                        // pinch rescales. Base values are captured at
-                        // gesture start so recomposition mid-gesture
-                        // doesn't lose the accumulated transform.
+                        // Editor (§7.6): one-finger drag repositions
+                        // (pinch-to-scale is observed at the editor
+                        // root). Base values are captured at drag
+                        // start from the latest control so
+                        // recomposition mid-gesture doesn't lose the
+                        // accumulated position.
                         var baseX by androidx.compose.runtime.mutableFloatStateOf(control.x)
                         var baseY by androidx.compose.runtime.mutableFloatStateOf(control.y)
-                        var baseScale by androidx.compose.runtime.mutableFloatStateOf(control.scale)
-                        var zoomAccumulator = 1f
-                        detectTransformGestures(
-                            onGestureStart = {
+                        detectDragGestures(
+                            onDragStart = {
                                 onTapSelect?.invoke()
                                 baseX = latestControl.x
                                 baseY = latestControl.y
-                                baseScale = latestControl.scale
-                                zoomAccumulator = 1f
                             },
-                            onGesture = { _, pan, zoom, _ ->
-                                baseX = (baseX + pan.x / maxWidthPx.toFloat()).coerceIn(0f, 1f)
-                                baseY = (baseY + pan.y / maxHeightPx.toFloat()).coerceIn(0f, 1f)
+                            onDrag = { change, dragAmount ->
+                                baseX = (baseX + dragAmount.x / maxWidthPx.toFloat())
+                                    .coerceIn(0f, 1f)
+                                baseY = (baseY + dragAmount.y / maxHeightPx.toFloat())
+                                    .coerceIn(0f, 1f)
                                 onDragTo(baseX, baseY)
-                                if (zoom != 1f) {
-                                    zoomAccumulator *= zoom
-                                    onScaleTo?.invoke(
-                                        (baseScale * zoomAccumulator).coerceIn(0.6f, 1.6f),
-                                    )
-                                }
+                                change.consume()
                             },
                         )
                     } else if (onTapSelect != null) {
@@ -304,16 +327,29 @@ private fun TouchControlView(
                                     change.consume()
                                 },
                             )
+                            // detectTapGestures has no onRelease/onCancel
+                            // in this version: hold the press scope open
+                            // with tryAwaitRelease and send "up" after.
                             TouchControlKind.LEFT_CLICK, TouchControlKind.RIGHT_CLICK ->
                                 detectTapGestures(
-                                    onPress = { onButton(control.kind, true) },
-                                    onRelease = { onButton(control.kind, false) },
-                                    onCancel = { onButton(control.kind, false) },
+                                    onPress = {
+                                        onButton(control.kind, true)
+                                        try {
+                                            tryAwaitRelease()
+                                        } finally {
+                                            onButton(control.kind, false)
+                                        }
+                                    },
                                 )
                             TouchControlKind.KEY -> detectTapGestures(
-                                onPress = { onKeyButton(control.scanCode, true) },
-                                onRelease = { onKeyButton(control.scanCode, false) },
-                                onCancel = { onKeyButton(control.scanCode, false) },
+                                onPress = {
+                                    onKeyButton(control.scanCode, true)
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        onKeyButton(control.scanCode, false)
+                                    }
+                                },
                             )
                         }
                     }

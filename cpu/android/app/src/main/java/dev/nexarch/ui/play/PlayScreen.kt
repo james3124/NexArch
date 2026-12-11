@@ -8,6 +8,7 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -671,30 +672,31 @@ private fun PlaySession(
                         )
                     }
                     .pointerInput(launched) {
-                        // detectTapGestures has no onLongPressStart/End
-                        // (those are drag-detector params): long-press
-                        // hold is tracked via onPress/onLongPress/onRelease.
-                        var longHeld = false
-                        detectTapGestures(
-                            onPress = { longHeld = false },
-                            onTap = {
-                                sendTouch(0, 0)
-                                sendTouch(1, 0)
-                            },
-                            // Long-press hold = mouse-down hold on
-                            // pointer 0 (§12.1); two-finger tap below
-                            // remains the right-click on pointer 1.
-                            onLongPress = {
-                                longHeld = true
-                                sendTouch(0, 0)
-                            },
-                            onRelease = {
-                                if (longHeld) {
-                                    sendTouch(1, 0)
-                                    longHeld = false
+                        // Tap = click; long-press hold = mouse-down
+                        // hold on pointer 0 (§12.1). detectTapGestures
+                        // has no release callback in this Compose
+                        // version, so drive it from the raw stream:
+                        // release within 500 ms = tap click; still
+                        // held at 500 ms = mouse down until release.
+                        awaitPointerEventScope {
+                            while (true) {
+                                val first = awaitPointerEvent()
+                                val downChange = first.changes
+                                    .firstOrNull { it.changedToDown() } ?: continue
+                                downChange.consume()
+                                val up = kotlinx.coroutines.withTimeoutOrNull(500) {
+                                    waitForUpOrCancellation()
                                 }
-                            },
-                        )
+                                if (up == null) {
+                                    sendTouch(0, 0)
+                                    waitForUpOrCancellation()
+                                    sendTouch(1, 0)
+                                } else {
+                                    sendTouch(0, 0)
+                                    sendTouch(1, 0)
+                                }
+                            }
+                        }
                     }
                     .pointerInput(launched) {
                         // Two-finger tap = right click (§12.1).
@@ -1030,7 +1032,7 @@ private fun PlaySession(
                             if (currentGame != null) {
                                 scope.launch(Dispatchers.IO) {
                                     val bytes = NexBridge.nativeCaptureFrame(512, 512)
-                                    if (!bytes.isNullOrEmpty()) {
+                                    if (bytes != null && bytes.isNotEmpty()) {
                                         container.coverStore.saveCapture(
                                             File(currentGame.folderPath),
                                             bytes,
