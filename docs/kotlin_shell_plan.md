@@ -172,7 +172,94 @@ the target design in full.
 | Manifest | `AndroidManifest.xml` | Single activity `dev.nexarch.NexActivity`, fullscreen material theme, landscape-locked, `configChanges` handled manually. No permissions declared. Vulkan feature optional. |
 | CI | `.github/workflows/ci.yml` android job | Installs NDK 27.2 + cargo-ndk, `cargo ndk build --release`, then `./gradlew assembleDebug`. Depends on the rust job. |
 
-### 2.2 Assets worth keeping verbatim
+### 2.2 Implemented systems
+
+The eight systems below are how this plan builds each capability of
+the Shell. Each entry is the complete design in miniature; the
+section named at the end carries the full specification.
+
+**Game library.** A Room-backed library (`games` table, Appendix
+A.3) behind `LibraryRepository`, rendered by the library screen
+with search, sort, engine badges, and per-game state
+(Ready/LinkOnly/Broken/Missing). Games enter the library by
+in-place registration: folder scan with engine detection
+(Ren'Py/Cocos/Unity/generic), executable ranking, SHA-256 dedupe,
+and optional in-place archive extraction beside the archive.
+Per-game metadata, cover art, profile, and logs live in a
+`.nexarch/` sidecar inside the game folder, so the library entry
+and everything about the game travel together; payload files are
+never copied. The file browser creates entries from any folder
+containing an executable, and re-link restores entries whose
+folders moved. → §7.1, §7.2, §7.4, §8, §9, §10, Appendix A.3.
+
+**Game loading parameters.** Every launch is described by one
+immutable `SessionParams` value composed by `LaunchFactory`:
+absolute executable path, working directory, sandbox root (always
+the residing folder, so guest saves land beside the game),
+argument list with `%EXE%`/`%DIR%` expansion, environment
+overrides, and the profile snapshot (preset + step budget +
+resolution scale). `nativeCreate` receives the bundle as a frozen
+`key=value` wire array (Appendix A.1) alongside the surface, and
+the bridge loads exactly that game — nothing is defaulted
+Rust-side. Live adjustments (step budget, audio gate) go through
+dedicated setters. → §11, §4.3, Appendix A.1–A.2.
+
+**UI structure.** One `ComponentActivity` hosts a Compose
+`NavHost`: Library → Details → Play, plus Import, Browse,
+Settings, Diagnostics, Onboarding. Each destination has a
+ViewModel exposing one immutable `StateFlow` of UI state; the
+play destination hosts the existing `NexView` surface via
+`AndroidView`, retaining its Choreographer frame loop and touch
+forwarding. Rotation is handled by configuration-change tolerance
+plus the bridge resize path, so the session survives rotation and
+the library works in portrait. → §3.3–3.5, §5, §6, §7.
+
+**Settings storage.** Global preferences live in DataStore
+(`SettingsRepository`) covering the full catalogue: default
+profile and step budget, resolution scale, input mode, audio,
+HUD, log level/retention, rotation, environment overrides.
+Per-game profiles live in the sidecar `profile.json`, seeded from
+engine-aware presets (Low 20k / Medium 60k / High 120k steps per
+frame) at registration and editable per game; both layers survive
+process death, and out-of-range values clamp at read time.
+→ §15, §10.3, §7.7.
+
+**Permissions.** In-place playback runs on real filesystem paths,
+so the Shell's storage grant is all-files access, acquired during
+onboarding via the system settings intent with an in-app rationale
+screen. SAF pickers are used to discover folders; their tree URIs
+are converted to real paths (including SD-card volume mapping)
+and persisted for re-resolution. Refusing the grant switches to a
+fully designed degraded mode: app-private library, SAF trees, and
+in-app explanation banners, with a permanent Settings row to grant
+later. → §14, §7.9, §14.5 version matrix.
+
+**Audio.** `AudioEngine` owns a streaming `AudioTrack`
+(USAGE_GAME) on its own thread, continuously draining the bridge
+mixer ring (`nativeReadAudio`/`nativeAudioAvailable`) into
+~90 ms buffers, with pause/flush handling on underrun, mute via
+`nativeSetAudioEnabled`, audio-focus integration, and underrun
+counters feeding session telemetry and diagnostics. → §13, §11.2.
+
+**Build identity.** The application builds as `dev.nexarch`
+(namespace and applicationId alike), the legacy `dev.cpugfx`
+sources and `gfx-android` crate leave the Android build, and the
+`cargoNdk` task builds exactly one target —
+`nexarch-android-bridge` — into `jniLibs`, with per-variant debug/
+release profiles, 16 KB page-size alignment, R8 keep rules for the
+single JNI facade, and env-injected release signing. → §18.
+
+**Diagnostics.** A log pump drains the bridge ring buffer into
+per-session sidecar logs; every launch writes a session-history
+row (duration, guest exit code, presented verdict, frames, steps,
+profile, failure code); the play screen shows a telemetry HUD and
+titled failure cards (including the no-frame watchdog verdict
+"Did not display"); the diagnostics screen browses history, tails
+logs in chunks, and exports a self-contained bundle (sessions,
+logs, profile, device info) via SAF or share sheet. Shell crashes
+leave tombstone files harvested by the same export. → §16, §7.8, §10.2.
+
+### 2.3 Assets worth keeping verbatim
 
 - `NexView`'s surface lifecycle and Choreographer loop — correct
   shape; the Shell wraps it rather than rewriting it.
