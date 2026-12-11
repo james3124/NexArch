@@ -98,8 +98,22 @@ jobs:
       - name: gradle assemble
         run: |
           if [ -x ./gradlew ]; then G=./gradlew; else G=gradle; fi
-          "$G" --no-daemon -PskipCargo testDebugUnitTest assembleDebug assembleRelease assembleDebugAndroidTest
+          set -o pipefail
+          "$G" --no-daemon -PskipCargo testDebugUnitTest assembleDebug assembleRelease assembleDebugAndroidTest 2>&1 | tee "$RUNNER_TEMP/gradle.log"
         working-directory: cpu/android
+
+      # Job logs need an admin login to view; check annotations are
+      # readable without one, so surface the Gradle failure there.
+      - name: surface gradle errors as annotations
+        if: failure()
+        run: |
+          annotate() { printf '%s\n' "$1" | sed 's/%/%25/g; s/\r/%0D/g' | while IFS= read -r line; do echo "::error::$line"; done; }
+          if [ -f "$RUNNER_TEMP/gradle.log" ]; then
+            annotate "$(grep -E '^e: |error:|FAILED|What went wrong|Execution failed' "$RUNNER_TEMP/gradle.log" | head -40)"
+            annotate "$(tail -80 "$RUNNER_TEMP/gradle.log")"
+          else
+            echo "::error::gradle.log missing (earlier step failed?)"
+          fi
 
       - name: verify apk zip alignment
         run: |
