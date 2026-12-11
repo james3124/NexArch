@@ -56,13 +56,13 @@ class LibraryViewModel(
         restart()
     }
 
-    fun setSort(next: GameSort) {
+    fun updateSort(next: GameSort) {
         sort = next
         savedStateHandle?.set(KEY_SORT, next.name)
         restart()
     }
 
-    fun setQuery(value: String) {
+    fun updateQuery(value: String) {
         query = value
         savedStateHandle?.set(KEY_QUERY, value)
     }

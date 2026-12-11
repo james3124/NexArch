@@ -84,19 +84,19 @@ class ImportViewModel(
         }
     }
 
-    fun setTitle(value: String) {
+    fun updateTitle(value: String) {
         title = value
     }
 
-    fun setPreset(value: ProfilePreset) {
+    fun updatePreset(value: ProfilePreset) {
         preset = value
     }
 
-    fun setPlayAfter(value: Boolean) {
+    fun updatePlayAfter(value: Boolean) {
         playAfter = value
     }
 
-    fun setOverwriteConfirmed(value: Boolean) {
+    fun updateOverwriteConfirmed(value: Boolean) {
         overwriteConfirmed = value
     }
 

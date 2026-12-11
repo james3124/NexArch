@@ -177,7 +177,7 @@ class LibraryViewModelTest {
         idleMain()
         assertEquals(byPlayed, viewModel.games.value)
 
-        viewModel.setSort(GameSort.TITLE)
+        viewModel.updateSort(GameSort.TITLE)
         idleMain()
         assertEquals(GameSort.TITLE, viewModel.sort)
         assertEquals(byTitle, viewModel.games.value)
@@ -190,7 +190,7 @@ class LibraryViewModelTest {
         val viewModel = LibraryViewModel(repo)
         idleMain()
 
-        viewModel.setQuery("alp")
+        viewModel.updateQuery("alp")
         idleMain()
         assertEquals("alp", viewModel.query)
         // Filtering is a UI concern; the ViewModel only holds the text.

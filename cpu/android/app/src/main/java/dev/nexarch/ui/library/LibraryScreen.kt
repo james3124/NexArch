@@ -153,7 +153,7 @@ fun LibraryScreen(
                                 DropdownMenuItem(
                                     text = { Text(sortLabel(option)) },
                                     onClick = {
-                                        viewModel.setSort(option)
+                                        viewModel.updateSort(option)
                                         sortMenuOpen = false
                                     },
                                 )
@@ -226,12 +226,12 @@ fun LibraryScreen(
                     ) {
                         OutlinedTextField(
                             value = query,
-                            onValueChange = viewModel::setQuery,
+                            onValueChange = viewModel::updateQuery,
                             placeholder = { Text("Search games") },
                             singleLine = true,
                             trailingIcon = {
                                 if (query.isNotEmpty()) {
-                                    TextButton(onClick = { viewModel.setQuery("") }) {
+                                    TextButton(onClick = { viewModel.updateQuery("") }) {
                                         Text("×")
                                     }
                                 }
@@ -287,7 +287,7 @@ fun LibraryScreen(
                                         textAlign = TextAlign.Center,
                                     )
                                     Button(
-                                        onClick = { viewModel.setQuery("") },
+                                        onClick = { viewModel.updateQuery("") },
                                         modifier = Modifier.padding(top = Dimens.spacingMd),
                                     ) {
                                         Text("Clear search")

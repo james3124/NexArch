@@ -301,7 +301,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(
                                     checked = viewModel.overwriteConfirmed,
-                                    onCheckedChange = viewModel::setOverwriteConfirmed,
+                                    onCheckedChange = viewModel::updateOverwriteConfirmed,
                                 )
                                 Text(
                                     "Folder already exists — overwrite its contents",
@@ -346,7 +346,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                     }
                     OutlinedTextField(
                         value = viewModel.title,
-                        onValueChange = viewModel::setTitle,
+                        onValueChange = viewModel::updateTitle,
                         label = { Text("Title") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -355,7 +355,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                     Row(horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm)) {
                         ProfilePreset.entries.forEach { option ->
                             Button(
-                                onClick = { viewModel.setPreset(option) },
+                                onClick = { viewModel.updatePreset(option) },
                                 enabled = viewModel.preset != option,
                             ) {
                                 Text("${option.label} · ${option.stepsPerFrame / 1000}k")
@@ -365,7 +365,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = viewModel.playAfter,
-                            onCheckedChange = viewModel::setPlayAfter,
+                            onCheckedChange = viewModel::updatePlayAfter,
                         )
                         Text("Play after import", style = MaterialTheme.typography.bodyMedium)
                     }
