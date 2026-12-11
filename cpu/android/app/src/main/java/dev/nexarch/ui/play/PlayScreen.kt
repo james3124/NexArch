@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +74,7 @@ import dev.nexarch.domain.session.LaunchFactory
 import dev.nexarch.domain.session.TouchLayout
 import dev.nexarch.domain.session.ProfilePreset
 import dev.nexarch.ui.theme.Dimens
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
@@ -669,7 +671,12 @@ private fun PlaySession(
                         )
                     }
                     .pointerInput(launched) {
+                        // detectTapGestures has no onLongPressStart/End
+                        // (those are drag-detector params): long-press
+                        // hold is tracked via onPress/onLongPress/onRelease.
+                        var longHeld = false
                         detectTapGestures(
+                            onPress = { longHeld = false },
                             onTap = {
                                 sendTouch(0, 0)
                                 sendTouch(1, 0)
@@ -677,9 +684,16 @@ private fun PlaySession(
                             // Long-press hold = mouse-down hold on
                             // pointer 0 (§12.1); two-finger tap below
                             // remains the right-click on pointer 1.
-                            onLongPressStart = { sendTouch(0, 0) },
-                            onLongPressEnd = { sendTouch(1, 0) },
-                            onLongPressCancel = { sendTouch(1, 0) },
+                            onLongPress = {
+                                longHeld = true
+                                sendTouch(0, 0)
+                            },
+                            onRelease = {
+                                if (longHeld) {
+                                    sendTouch(1, 0)
+                                    longHeld = false
+                                }
+                            },
                         )
                     }
                     .pointerInput(launched) {
