@@ -136,6 +136,13 @@ doing all Windows translation underneath.
    library must still be perfectly usable in portrait.
 6. **Offline forever.** No network permission is requested at all.
    Every feature works in airplane mode.
+7. **UI or it didn't happen.** Every user action — import, open,
+   run, configure, re-link, diagnose, export — is a tap on a
+   screen inside the app. No feature ever requires the user to
+   type a command, edit a file by hand, or know a path by heart.
+   A feature that can only be reached by typing is treated as a
+   bug, because the first user who complains becomes a support
+   burden the team cannot carry.
 
 ### 1.6 Success criteria for the Shell as a whole
 
