@@ -41,7 +41,12 @@ class CoverStore {
         if (capture.size.toLong() < needed) return false
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(capture, 8, capture.size - 8))
-        return saveBitmap(folder, bitmap)
+        val toSave = if (width > 512) {
+            Bitmap.createScaledBitmap(bitmap, 512, (512 * height / width).coerceAtLeast(1), true)
+        } else {
+            bitmap
+        }
+        return saveBitmap(folder, toSave)
     }
 
     fun saveBitmap(folder: File, bitmap: Bitmap): Boolean = runCatching {

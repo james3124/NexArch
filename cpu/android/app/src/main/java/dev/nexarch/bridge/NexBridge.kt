@@ -57,6 +57,10 @@ object NexBridge {
     @JvmStatic
     external fun nativeKey(scanCode: Int, down: Boolean)
 
+    /** IME-committed text to inject as guest key events. */
+    @JvmStatic
+    external fun nativeTextInput(text: String)
+
     /** Physical gamepad snapshot: `[slot, lx, ly, rx, ry, lt, rt, buttons]`
      *  with Android axis conventions (Y down-positive). */
     @JvmStatic

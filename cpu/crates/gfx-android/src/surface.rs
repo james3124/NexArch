@@ -70,6 +70,71 @@ impl Drop for AndroidSurface {
     }
 }
 
+impl AndroidSurface {
+    /// Copy the last posted frame's pixels out as RGBA8888
+    /// (top-down, stride trimmed). Locks and re-posts the window
+    /// unchanged; returns None when lost, already locked, or the
+    /// buffer format is unsupported.
+    pub fn capture_rgba(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        if self.window.is_null() || self.lost || self.locked {
+            return None;
+        }
+        let mut buffer = ANativeWindow_Buffer::zeroed();
+        let mut bounds = ARect::full(self.width, self.height);
+        // SAFETY: `buffer` and `bounds` are valid out-parameters.
+        let rc = unsafe { ANativeWindow_lock(self.window, &mut buffer, &mut bounds) };
+        if rc != 0 || buffer.bits.is_null() {
+            if rc == 0 {
+                // SAFETY: lock succeeded; balance it before bailing.
+                unsafe { ANativeWindow_unlockAndPost(self.window) };
+            }
+            self.lost = true;
+            return None;
+        }
+        let width = buffer.width.max(0) as u32;
+        let height = buffer.height.max(0) as u32;
+        let stride = buffer.stride.max(0) as usize;
+        let bits = buffer.bits.cast::<u8>();
+        let mut out = Vec::with_capacity((width * height * 4) as usize);
+        match buffer.format {
+            WINDOW_FORMAT_RGBA_8888 => {
+                for row in 0..height as usize {
+                    // SAFETY: locked buffer, row within stride*height.
+                    let src = unsafe { bits.add(row * stride * 4) };
+                    let row_bytes =
+                        unsafe { std::slice::from_raw_parts(src, (width * 4) as usize) };
+                    out.extend_from_slice(row_bytes);
+                }
+            }
+            WINDOW_FORMAT_RGB_565 => {
+                for row in 0..height as usize {
+                    for x in 0..width as usize {
+                        let at = row * stride * 2 + x * 2;
+                        // SAFETY: locked buffer, index within bounds.
+                        let value =
+                            unsafe { std::ptr::read_unaligned(bits.add(at).cast::<u16>()) };
+                        let r = ((value >> 11) & 0x1F) as u8;
+                        let g = ((value >> 5) & 0x3F) as u8;
+                        let b = (value & 0x1F) as u8;
+                        out.push((r << 3) | (r >> 2));
+                        out.push((g << 2) | (g >> 4));
+                        out.push((b << 3) | (b >> 2));
+                        out.push(0xFF);
+                    }
+                }
+            }
+            _ => {
+                // SAFETY: lock outstanding; balance before bailing.
+                unsafe { ANativeWindow_unlockAndPost(self.window) };
+                return None;
+            }
+        }
+        // SAFETY: lock outstanding; re-post the unchanged buffer.
+        unsafe { ANativeWindow_unlockAndPost(self.window) };
+        Some((width, height, out))
+    }
+}
+
 impl Surface for AndroidSurface {
     fn size(&self) -> (u32, u32) {
         (self.width, self.height)

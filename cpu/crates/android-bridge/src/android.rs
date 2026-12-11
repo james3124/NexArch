@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gfx_android::AndroidSurface;
 use gfx_android::ffi::{
@@ -70,6 +70,12 @@ struct Shared {
     /// Entries already copied from the session logger.
     log_seen: Mutex<usize>,
     pending_resize: Mutex<Option<(u32, u32)>>,
+    /// Set by `nativeCaptureFrame`; the render thread captures on
+    /// its next frame and stores `[w][h]LE + RGBA` here.
+    capture_requested: AtomicBool,
+    capture_result: Mutex<Option<Vec<u8>>>,
+    /// Text queued by `nativeTextInput`, applied as key events.
+    text_queue: Mutex<std::collections::VecDeque<String>>,
     /// Latest host gamepad snapshots per slot (plan §12.2), applied
     /// to the guest input state on the render thread each frame.
     gamepad: Mutex<[nexarch_input::Gamepad; 4]>,
@@ -188,7 +194,6 @@ struct ParsedParams {
     title: Option<String>,
     preset: Option<i32>,
     steps: Option<u64>,
-    #[allow(dead_code)]
     scale: Option<f32>,
     args: Vec<String>,
     env: Vec<(String, String)>,
@@ -380,6 +385,15 @@ fn create(
     let mut config = SessionConfig::default();
     config.width = w;
     config.height = h;
+    // Resolution scale (plan §15.2): render the guest surface at a
+    // fraction of the window size; present upscales to the window.
+    if let Some(scale) = parsed.scale {
+        let scale = scale.clamp(0.05, 1.0);
+        if scale < 1.0 {
+            config.width = ((w as f32 * scale).round().max(1.0)) as u32;
+            config.height = ((h as f32 * scale).round().max(1.0)) as u32;
+        }
+    }
 
     let mut session = match NativeSession::new(native_surface, config) {
         Ok(session) => session,
@@ -416,6 +430,9 @@ fn create(
         log_buffer: Mutex::new(String::new()),
         log_seen: Mutex::new(0),
         pending_resize: Mutex::new(None),
+        capture_requested: AtomicBool::new(false),
+        capture_result: Mutex::new(None),
+        text_queue: Mutex::new(std::collections::VecDeque::new()),
         gamepad: Mutex::new([nexarch_input::Gamepad::default(); 4]),
         started: Instant::now(),
     });
@@ -507,8 +524,62 @@ fn render_loop(
             Err(_) => break,
         }
         shared.sync_logs(&session);
+        if shared.capture_requested.swap(false, Ordering::AcqRel) {
+            if let Some((width, height, rgba)) =
+                session.session_mut().surface_mut().capture_rgba()
+            {
+                let mut packed = Vec::with_capacity(8 + rgba.len());
+                packed.extend_from_slice(&width.to_le_bytes());
+                packed.extend_from_slice(&height.to_le_bytes());
+                packed.extend_from_slice(&rgba);
+                *lock(&shared.capture_result) = Some(packed);
+            }
+        }
+        {
+            let mut queue = lock(&shared.text_queue);
+            while let Some(text) = queue.pop_front() {
+                for ch in text.chars() {
+                    if let Some(vk) = char_to_vk(ch) {
+                        session.push_input(InputEvent::Key {
+                            code: u32::from(vk),
+                            pressed: true,
+                        });
+                        session.push_input(InputEvent::Key {
+                            code: u32::from(vk),
+                            pressed: false,
+                        });
+                    }
+                }
+            }
+        }
     }
     session.shutdown();
+}
+
+/// Map a character to a virtual-key code for synthetic IME input.
+/// Covers letters, digits, whitespace, and common punctuation;
+/// anything else is dropped (guest still receives the rest).
+fn char_to_vk(ch: char) -> Option<u16> {
+    match ch {
+        'a'..='z' => Some(ch as u16 - 'a' as u16 + 0x41),
+        'A'..='Z' => Some(ch as u16),
+        '0'..='9' => Some(ch as u16),
+        ' ' => Some(0x20),
+        '\n' | '\r' => Some(0x0D),
+        '\t' => Some(0x09),
+        '.' => Some(0xBE),
+        ',' => Some(0xBC),
+        '-' | '_' => Some(0xBD),
+        '\'' => Some(0xDE),
+        '/' => Some(0xBF),
+        '\\' => Some(0xDC),
+        ';' => Some(0xBA),
+        '=' | '+' => Some(0xBB),
+        '[' => Some(0xDB),
+        ']' => Some(0xDD),
+        '`' => Some(0xC0),
+        _ => None,
+    }
 }
 
 /// `nativeFrame(nanos: long)` — signal one frame; coalesces pending frames.
@@ -588,9 +659,11 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeResize(
     });
 }
 
-/// `nativeCaptureFrame(maxW, maxH): byte[]` — ANativeWindow surfaces
-/// have no readback path, so this returns an empty array; callers
-/// treat empty as "no capture available" (plan §11.2).
+/// `nativeCaptureFrame(maxW, maxH): byte[]` — requests a capture
+/// on the render thread (which owns the window lock) and waits
+/// briefly for `[width][height]LE + RGBA8888` pixels. Returns an
+/// empty array when no frame arrives in time. Downscaling to the
+/// requested bounds is the caller's job (CoverStore).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeCaptureFrame(
     mut env: JNIEnv<'_>,
@@ -598,11 +671,49 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeCaptureFrame(
     _max_width: jint,
     _max_height: jint,
 ) -> jbyteArray {
-    contain(std::ptr::null_mut(), || {
-        env.new_byte_array(0)
-            .map(|array| array.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+    contain(None, || {
+        let shared = lock(&SESSION).as_ref().map(|slot| Arc::clone(&slot.shared))?;
+        shared.capture_requested.store(true, Ordering::Release);
+        let mut packed: Option<Vec<u8>> = None;
+        for _ in 0..50 {
+            if let Some(bytes) = lock(&shared.capture_result).take() {
+                packed = Some(bytes);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let bytes = packed.unwrap_or_default();
+        let array = env.new_byte_array(bytes.len() as i32).ok()?;
+        if !bytes.is_empty() {
+            // SAFETY: jbyte is i8; the byte buffer is `len` bytes of
+            // pixel data whose bit patterns are copied verbatim.
+            let signed: &[i8] = unsafe {
+                std::slice::from_raw_parts(bytes.as_ptr().cast::<i8>(), bytes.len())
+            };
+            env.set_byte_array_region(&array, 0, signed).ok()?;
+        }
+        Some(array.into_raw())
     })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// `nativeTextInput(text)` — IME-committed text from the soft
+/// keyboard, applied as key events on the render thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeTextInput(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    text: JString<'_>,
+) {
+    contain((), || {
+        let java_text: String = env.get_string(&text).map(String::from).unwrap_or_default();
+        if java_text.is_empty() {
+            return;
+        }
+        if let Some(slot) = lock(&SESSION).as_ref() {
+            lock(&slot.shared.text_queue).push_back(java_text);
+        }
+    });
 }
 
 #[unsafe(no_mangle)]

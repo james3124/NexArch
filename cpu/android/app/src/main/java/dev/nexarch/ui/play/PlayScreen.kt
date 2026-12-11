@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -33,12 +34,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -207,6 +211,11 @@ private fun PlaySession(
     var editing by remember { mutableStateOf(false) }
     var keyboardShown by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(Offset(400f, 225f)) }
+    var imeText by remember { mutableStateOf("") }
+    val imeFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(keyboardShown) {
+        if (keyboardShown) runCatching { imeFocusRequester.requestFocus() }
+    }
     var viewSize by remember { mutableStateOf(IntSize(800, 450)) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val activity = context as? Activity
@@ -371,6 +380,28 @@ private fun PlaySession(
             .onSizeChanged { viewSize = it },
     ) {
         AndroidView(factory = { nexView }, modifier = Modifier.fillMaxSize())
+
+        if (keyboardShown) {
+            // Invisible IME target: committed text streams to the
+            // guest as key events via nativeTextInput (plan §12.3).
+            androidx.compose.foundation.text.BasicTextField(
+                value = imeText,
+                onValueChange = { new ->
+                    val added = if (new.startsWith(imeText)) {
+                        new.substring(imeText.length)
+                    } else {
+                        new
+                    }
+                    if (added.isNotEmpty()) NexBridge.nativeTextInput(added)
+                    imeText = if (new.length > 32) "" else new
+                },
+                modifier = Modifier.size(1.dp).focusRequester(imeFocusRequester),
+                textStyle = TextStyle(color = androidx.compose.ui.graphics.Color.Transparent),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(
+                    androidx.compose.ui.graphics.Color.Transparent,
+                ),
+            )
+        }
 
         if (launched && !editing && inputMode == InputMode.Relative) {
             Box(
