@@ -23,18 +23,7 @@ android {
         }
     }
 
-    buildTypes {
-        release {
-            signingConfig = signingConfigs.getByName("release")
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
-        }
-    }
-
+    // Must be declared before buildTypes, which looks this config up by name.
     signingConfigs {
         create("release") {
             // Injected from CI secrets / local properties; absent
@@ -45,6 +34,18 @@ android {
                 keyAlias = project.property("signingKeyAlias") as String
                 keyPassword = project.property("signingKeyPassword") as String
             }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 

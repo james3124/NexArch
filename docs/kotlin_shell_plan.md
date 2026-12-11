@@ -31,6 +31,34 @@
 > *relocate* utility (Section 8.7). Sections 8, 10, and 14 are written
 > around this model.
 
+> **Implementation status (2026-12-11):** milestones M0–M7 are
+> implemented in `cpu/android`:
+>
+> - M0 Compose host — `699e36f` "Shell M0: Compose host, dev.nexarch
+>   identity, CI APK build"
+> - M1 library — `9a9de9d` "Shell M1: Room library,
+>   onboarding/permissions, browser, details (local)"
+> - M2 import + JNI params + audio — `10f0b82` "Shell M2: import
+>   wizard, SessionParams JNI, audio engine (local)"
+> - M3 settings/profiles — `12d2868` "Shell M3: full settings
+>   catalogue + per-game profiles (local)"
+> - M4 diagnostics — `64e59a3` "Shell M4: diagnostics, session
+>   history, HUD + watchdogs (local)"
+> - M5 input — `23df23f` "Shell M5: input completion - touch
+>   overlay/editor, gamepad, keyboard (local)"
+> - M6 release hardening + M7 covers/re-link/relocate/release
+>   workflow — `1f580db` "Shell M6+M7: release hardening, covers,
+>   re-link/relocate, release workflow (local)", followed by
+>   `55d8a21` "Shell: complete remaining plan items (local)" and
+>   `0e48c12` "Shell: frame capture readback, IME text input,
+>   resolution scale, plan sweep (local)".
+>
+> Two items remain external to the commits above: Kotlin compilation
+> is verified by the GitHub CI `android` job (including
+> `testDebugUnitTest` and `assembleDebugAndroidTest`), and on-device
+> QA still has to be run and recorded per `docs/android_qa.md` —
+> no device-QA pass is claimed here.
+
 ## Table of contents
 
 1. Product definition

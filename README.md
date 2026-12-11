@@ -63,10 +63,16 @@ to type. The full design is `docs/kotlin_shell_plan.md`.
 
 APKs are built by GitHub Actions only:
 
-- every push to `main` runs the `ci` workflow (host tests + JVM unit
-  tests + `assembleDebug`/`assembleRelease`, uploaded as artifacts);
-- tagging `v*` (or dispatching `release`) builds the release APK and
-  publishes a GitHub release (signed when keystore secrets are set).
+- every push to `main` (and every PR) runs the `ci` workflow (host
+  tests + JVM unit tests + `assembleDebug`/`assembleRelease`, plus
+  `assembleDebugAndroidTest` so the device-only instrumented tests
+  stay compilable; APKs uploaded as artifacts);
+- tagging `v*` builds the release APK and publishes a GitHub
+  release (signed when keystore secrets are set); dispatching
+  `release` manually builds and uploads the APK artifact only.
+
+On-device QA (reference games, abuse/accessibility scripts,
+performance gates) is tracked in `docs/android_qa.md`.
 
 ## Current scope
 
