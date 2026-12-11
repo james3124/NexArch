@@ -6,3 +6,4 @@ cpu/android/.gradle/
 cpu/android/app/build/
 cpu/android/build/
 cpu/android/app/src/main/jniLibs/
+cpu/android/local.properties
