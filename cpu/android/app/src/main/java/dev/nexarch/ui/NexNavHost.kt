@@ -1,6 +1,7 @@
 package dev.nexarch.ui
 
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -27,6 +28,7 @@ import dev.nexarch.NexArchApplication
 import dev.nexarch.R
 import dev.nexarch.ui.browse.FileBrowserScreen
 import dev.nexarch.ui.details.GameDetailsScreen
+import dev.nexarch.ui.diagnostics.DiagnosticsScreen
 import dev.nexarch.ui.import.ImportWizardScreen
 import dev.nexarch.ui.library.LibraryScreen
 import dev.nexarch.ui.onboarding.OnboardingScreen
@@ -65,6 +67,43 @@ fun NexNavHost() {
                 navController.navigate("details/$id")
             }
         }
+    }
+
+    // Previous run died uncleanly: one-time recovery dialog (§16.5).
+    var showCrash by remember { mutableStateOf(false) }
+    LaunchedEffect(container.previousRunCrashed) {
+        container.previousRunCrashed.collect { crashed ->
+            if (crashed) showCrash = true
+        }
+    }
+    if (showCrash) {
+        AlertDialog(
+            onDismissRequest = {
+                showCrash = false
+                container.previousRunCrashed.value = false
+            },
+            title = { Text("Welcome back") },
+            text = {
+                Text("NexArch closed unexpectedly last time. Your library and games are fine — diagnostics has the details.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCrash = false
+                        container.previousRunCrashed.value = false
+                        navController.navigate("diagnostics")
+                    },
+                ) { Text("View diagnostics") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showCrash = false
+                        container.previousRunCrashed.value = false
+                    },
+                ) { Text("Dismiss") }
+            },
+        )
     }
 
     if (!onboardingDone) {
@@ -125,30 +164,22 @@ fun NexNavHost() {
             )
         }
         composable("import") { ImportWizardScreen(navController, container) }
-        composable("diagnostics") { DiagnosticsStubScreen(navController) }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DiagnosticsStubScreen(navController: NavController) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Diagnostics") },
-                navigationIcon = {
-                    TextButton(onClick = { navController.popBackStack() }) { Text("←") }
+        composable(
+            route = "diagnostics?gameId={gameId}",
+            arguments = listOf(
+                navArgument("gameId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
                 },
+            ),
+        ) { entry ->
+            DiagnosticsScreen(
+                container = container,
+                gameId = entry.arguments?.getString("gameId"),
+                onBack = { navController.popBackStack() },
             )
-        },
-    ) { padding ->
-        Text(
-            text = "Session history, logs, and export arrive in the next milestone.",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier
-                .padding(padding)
-                .padding(Dimens.screenPadding),
-        )
+        }
     }
 }
 

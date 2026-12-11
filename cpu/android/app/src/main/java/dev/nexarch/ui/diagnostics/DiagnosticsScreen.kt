@@ -1,0 +1,281 @@
+package dev.nexarch.ui.diagnostics
+
+import android.content.Intent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import dev.nexarch.AppContainer
+import dev.nexarch.bridge.SessionHandle
+import dev.nexarch.domain.library.GameSort
+import dev.nexarch.domain.model.Game
+import dev.nexarch.domain.model.PlaySession
+import dev.nexarch.domain.model.FAILURE_PROCESS_DIED
+import dev.nexarch.ui.theme.Dimens
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Diagnostics (plan §7.8, §16): session history with presented
+ *  verdicts, per-session log tails, one-tap export bundles. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var selectedGameId by remember(gameId) { mutableStateOf(gameId) }
+    var selectedSession by remember { mutableStateOf<PlaySession?>(null) }
+    var reloadTick by remember { mutableIntStateOf(0) }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    val games by produceState(initialValue = emptyList<Game>()) {
+        withContext(Dispatchers.IO) {
+            container.libraryRepository.observeGames(GameSort.TITLE).collect { value = it }
+        }
+    }
+    val sessions by produceState(initialValue = emptyList<PlaySession>(), selectedGameId, reloadTick) {
+        value = withContext(Dispatchers.IO) {
+            val repo = container.libraryRepository
+            val id = selectedGameId
+            if (id != null) repo.sessionsForGame(id) else repo.recentSessions(50)
+        }
+    }
+    val selectedGame = games.firstOrNull { it.id == selectedGameId }
+
+    fun exportBundle() {
+        scope.launch(Dispatchers.IO) {
+            val outDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+            val name = (selectedGame?.title ?: "all-games").replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val out = File(outDir, "$name-diagnostics.zip")
+            container.diagnosticsStore.exportBundle(selectedGame, sessions, out)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share diagnostics"))
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Diagnostics") },
+                navigationIcon = {
+                    TextButton(onClick = onBack) { Text("←") }
+                },
+                actions = {
+                    TextButton(onClick = { exportBundle() }) { Text("Export") }
+                    if (selectedGame != null) {
+                        TextButton(onClick = { confirmClear = true }) { Text("Clear logs") }
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = Dimens.screenPadding),
+        ) {
+            if (games.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = Dimens.spacingSm),
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm),
+                ) {
+                    Button(
+                        onClick = { selectedGameId = null },
+                        enabled = selectedGameId != null,
+                    ) { Text("All games") }
+                    games.forEach { game ->
+                        Button(
+                            onClick = { selectedGameId = game.id },
+                            enabled = selectedGameId != game.id,
+                        ) { Text(game.title) }
+                    }
+                }
+            }
+            if (sessions.isEmpty()) {
+                Text(
+                    "No sessions yet — launch a game and its history will appear here.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = Dimens.spacingLg),
+                )
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(sessions, key = { it.id }) { session ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedSession = session }
+                                .padding(vertical = Dimens.spacingSm),
+                        ) {
+                            Text(
+                                formatDate(session.startedAt),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                sessionSummary(session),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (session.presented) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedSession?.let { session ->
+        SessionDetailDialog(
+            container = container,
+            session = session,
+            folder = games.firstOrNull { it.id == session.gameId }?.folderPath,
+            onDismiss = { selectedSession = null },
+        )
+    }
+
+    if (confirmClear && selectedGame != null) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear logs for this game?") },
+            text = { Text("All session logs in the game's .nexarch folder will be deleted.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClear = false
+                        val folder = selectedGame.folderPath
+                        scope.launch(Dispatchers.IO) {
+                            File(File(folder, ".nexarch"), "logs")
+                                .listFiles()?.forEach { it.delete() }
+                            reloadTick++
+                        }
+                    },
+                ) { Text("Clear logs") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SessionDetailDialog(
+    container: AppContainer,
+    session: PlaySession,
+    folder: String?,
+    onDismiss: () -> Unit,
+) {
+    val logText by produceState(initialValue = "", session.id) {
+        value = withContext(Dispatchers.IO) {
+            val file = container.diagnosticsStore.sessionLogFile(
+                folder?.let(::File),
+                session.startedAt,
+            )
+            readTail(file)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(formatDate(session.startedAt)) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(sessionSummary(session), style = MaterialTheme.typography.bodyMedium)
+                Text("Frames: ${session.framesPresented} · Steps: ${session.stepsExecuted} · API calls: ${session.apiCalls}")
+                Text("Exit code: ${session.exitCode ?: "—"}")
+                Text("Profile: ${session.profileSnapshot}")
+                session.failureCode?.let { code ->
+                    Text(
+                        "Failure: ${failureText(code)}",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text(
+                    "Log (latest):",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = Dimens.spacingMd),
+                )
+                Text(
+                    logText.ifEmpty { "(no log captured for this session)" },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+private fun readTail(file: File, maxBytes: Long = 64 * 1024): String {
+    if (!file.isFile) return ""
+    return RandomAccessFile(file, "r").use { random ->
+        val start = (random.length() - maxBytes).coerceAtLeast(0L)
+        random.seek(start)
+        val bytes = ByteArray((random.length() - start).toInt())
+        random.readFully(bytes)
+        bytes.toString(Charsets.UTF_8)
+    }
+}
+
+private fun failureText(code: Int): String = when (code) {
+    FAILURE_PROCESS_DIED -> "App closed unexpectedly during this session"
+    else -> SessionHandle.errorMessage(code)
+}
+
+private fun sessionSummary(session: PlaySession): String {
+    val duration = session.durationMs?.let { ms ->
+        val seconds = (ms / 1000).toInt()
+        if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"
+    } ?: "?"
+    val verdict = if (session.presented) "Presented" else "Did not display"
+    val exit = session.exitCode?.let { " · exit $it" } ?: ""
+    return "$verdict · $duration$exit"
+}
+
+private fun formatDate(epochMs: Long): String =
+    SimpleDateFormat("MMM d, yyyy HH:mm", Locale.US).format(Date(epochMs))

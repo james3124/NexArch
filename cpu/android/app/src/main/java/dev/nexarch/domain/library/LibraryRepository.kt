@@ -1,6 +1,7 @@
 package dev.nexarch.domain.library
 
 import dev.nexarch.domain.model.Game
+import dev.nexarch.domain.model.PlaySession
 import dev.nexarch.domain.session.GameProfile
 import kotlinx.coroutines.flow.Flow
 import java.io.File
@@ -50,4 +51,20 @@ interface LibraryRepository {
 
     /** Persist a per-game profile to the sidecar (atomic write). */
     suspend fun saveProfile(game: Game, profile: GameProfile)
+
+    /** Record a launch row at session start (endedAt=null). */
+    suspend fun recordSessionStart(session: PlaySession)
+
+    /** Complete a session row at session end (+ per-game pruning). */
+    suspend fun recordSessionEnd(session: PlaySession)
+
+    suspend fun sessionsForGame(gameId: String): List<PlaySession>
+
+    suspend fun recentSessions(limit: Int = 50): List<PlaySession>
+
+    /** Close rows left open by process death (failureCode -2). */
+    suspend fun closeDanglingSessions()
+
+    /** Residing folders of all games (log pruning, diagnostics). */
+    suspend fun gameFolders(): List<File>
 }

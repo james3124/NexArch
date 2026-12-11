@@ -17,10 +17,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,14 +39,21 @@ import dev.nexarch.bridge.AudioEngine
 import dev.nexarch.bridge.LogPump
 import dev.nexarch.bridge.NexBridge
 import dev.nexarch.bridge.SessionHandle
+import dev.nexarch.data.settings.Settings
 import dev.nexarch.domain.model.Game
+import dev.nexarch.domain.model.PlaySession
 import dev.nexarch.domain.session.GameProfile
 import dev.nexarch.domain.session.LaunchFactory
 import dev.nexarch.domain.session.ProfilePreset
 import dev.nexarch.ui.theme.Dimens
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 
 /**
  * Play destination (plan §7.5): loads the game's `SessionParams`
@@ -102,6 +111,25 @@ private fun PlaySession(
     var launched by remember { mutableStateOf(false) }
     var preset by remember { mutableStateOf(ProfilePreset.Medium) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    val sessionId = remember { UUID.randomUUID().toString() }
+    var startedAt by remember { mutableLongStateOf(0L) }
+    val launchedNow by rememberUpdatedState(launched)
+
+    fun profileSnapshot(): String {
+        val current = profile
+        return if (current == null) {
+            "preset=${preset.label}"
+        } else {
+            "preset=${current.preset.label} steps=${current.stepBudget} " +
+                "scale=${current.resolutionScale} input=${current.inputMode.name}"
+        }
+    }
+
+    val hudDefault by produceState(initialValue = false, container) {
+        value = container.settings.current().hudDefault
+    }
+    var hudOn by remember(hudDefault) { mutableStateOf(hudDefault) }
+    var telemetry by remember { mutableStateOf(dev.nexarch.bridge.SessionTelemetry.EMPTY) }
 
     val scope = rememberCoroutineScope()
     val audioManager = remember(context) {
@@ -114,6 +142,33 @@ private fun PlaySession(
         onDispose {
             audioEngine.stop()
             logPump.stop()
+            if (launchedNow && startedAt > 0L) {
+                val snapshot = profileSnapshot()
+                val started = startedAt
+                val endGameId = game?.id
+                val ephemeral = game == null
+                // Fire-and-forget on a fresh scope: the composition
+                // scope may already be cancelling during dispose.
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    val current = SessionHandle.telemetry()
+                    container.libraryRepository.recordSessionEnd(
+                        PlaySession(
+                            id = sessionId,
+                            gameId = endGameId,
+                            startedAt = started,
+                            endedAt = System.currentTimeMillis(),
+                            exitCode = SessionHandle.guestExitCode().takeIf { it >= 0 },
+                            presented = current.presented,
+                            framesPresented = current.framesPresented,
+                            stepsExecuted = current.steps,
+                            apiCalls = current.apiCalls,
+                            profileSnapshot = snapshot,
+                            failureCode = SessionHandle.lastError().takeIf { it != 0 },
+                            ephemeral = ephemeral,
+                        ),
+                    )
+                }
+            }
         }
     }
 
@@ -133,6 +188,35 @@ private fun PlaySession(
         }
     }
 
+    LaunchedEffect(launched) {
+        if (!launched) return@LaunchedEffect
+        var lastSteps = -1L
+        var flatSinceMs = 0L
+        var warnedFlat = false
+        var warnedNoFrame = false
+        while (currentCoroutineContext().isActive) {
+            delay(1_000)
+            val next = SessionHandle.telemetry()
+            telemetry = next
+            if (!next.presented && next.sessionMs > 10_000 && !warnedNoFrame) {
+                errorText =
+                    "The game is running but nothing has been drawn yet. " +
+                        "Open Diagnostics after exiting for details."
+                warnedNoFrame = true
+            }
+            if (next.steps == lastSteps && next.steps > 0) {
+                if (flatSinceMs == 0L) flatSinceMs = next.sessionMs
+                if (next.sessionMs - flatSinceMs > 5_000 && !warnedFlat) {
+                    errorText = "The game appears stuck (no progress for 5 seconds)."
+                    warnedFlat = true
+                }
+            } else {
+                flatSinceMs = 0L
+            }
+            lastSteps = next.steps
+        }
+    }
+
     fun startLogPump() {
         val now = System.currentTimeMillis()
         val file = if (game != null) {
@@ -145,6 +229,32 @@ private fun PlaySession(
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(factory = { nexView }, modifier = Modifier.fillMaxSize())
+        if (hudOn && launched) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(Dimens.screenPadding),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Column(modifier = Modifier.padding(Dimens.spacingSm)) {
+                    val fps = if (telemetry.sessionMs > 0) {
+                        telemetry.framesPresented * 1000 / telemetry.sessionMs
+                    } else {
+                        0
+                    }
+                    Text("FPS $fps", style = MaterialTheme.typography.bodySmall)
+                    Text("Steps ${telemetry.steps}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (telemetry.presented) "● Presented" else "○ No frame yet",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "Audio underruns ${audioEngine.underruns}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -186,12 +296,29 @@ private fun PlaySession(
                         }
                     }
                 }
+                androidx.compose.material3.TextButton(
+                    onClick = { hudOn = !hudOn },
+                ) {
+                    Text("HUD: ${if (hudOn) "On" else "Off"}")
+                }
                 Button(
                     onClick = {
                         nexView.setProfile(preset.code)
                         NexBridge.nativeSetStepBudget(preset.stepsPerFrame)
                         launched = true
                         errorText = null
+                        startedAt = System.currentTimeMillis()
+                        scope.launch(Dispatchers.IO) {
+                            container.libraryRepository.recordSessionStart(
+                                PlaySession(
+                                    id = sessionId,
+                                    gameId = game?.id,
+                                    startedAt = startedAt,
+                                    profileSnapshot = profileSnapshot(),
+                                    ephemeral = game == null,
+                                ),
+                            )
+                        }
                         nexView.onResumed()
                         audioEngine.start()
                         audioEngine.setEnabled(profile?.audioEnabled ?: true)

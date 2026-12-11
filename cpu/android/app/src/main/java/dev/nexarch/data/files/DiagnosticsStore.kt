@@ -1,0 +1,173 @@
+package dev.nexarch.data.files
+
+import android.content.Context
+import android.os.Build
+import dev.nexarch.domain.model.Game
+import dev.nexarch.domain.model.PlaySession
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * Diagnostics storage + export bundles (plan §16.2, §16.4).
+ * Bundles are plain zips built by hand (sessions JSON written
+ * manually so the store stays JVM-testable without org.json):
+ * `sessions.json`, `profile.json`, `logs/…`, `device.txt`,
+ * `README.txt`, plus any crash tombstones. Game payloads are
+ * never included.
+ */
+class DiagnosticsStore(
+    private val baseFilesDir: File,
+    private val deviceInfoProvider: () -> String,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.filesDir,
+        { deviceInfo(context) },
+    )
+
+    fun tombstoneDir(): File =
+        File(baseFilesDir, "diagnostics").apply { mkdirs() }
+
+    fun ephemeralLogsDir(): File =
+        File(baseFilesDir, "ephemeral-logs").apply { mkdirs() }
+
+    fun sessionLogFile(folder: File?, startedAt: Long): File {
+        val dir = if (folder != null) {
+            File(File(folder, GameProfileStore.SIDECAR_DIR), "logs")
+        } else {
+            ephemeralLogsDir()
+        }
+        dir.mkdirs()
+        return File(dir, "session-$startedAt.log")
+    }
+
+    /** Delete session logs older than [keepDays] in each game
+     *  folder (newest log per folder is always kept). */
+    fun pruneOldLogs(gameFolders: List<File>, keepDays: Int) {
+        val cutoff = System.currentTimeMillis() - keepDays.toLong() * 86_400_000L
+        for (folder in gameFolders) {
+            val logsDir = File(File(folder, GameProfileStore.SIDECAR_DIR), "logs")
+            val logs = logsDir.listFiles()?.filter { it.isFile && it.name.endsWith(".log") }
+                ?.sortedByDescending { it.lastModified() } ?: continue
+            logs.drop(1).forEach { log ->
+                if (log.lastModified() < cutoff) log.delete()
+            }
+        }
+    }
+
+    fun exportBundle(
+        game: Game?,
+        sessions: List<PlaySession>,
+        outFile: File,
+    ): File {
+        outFile.parentFile?.mkdirs()
+        ZipOutputStream(outFile.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(ZipEntry("sessions.json"))
+            zip.write(sessionsJson(sessions).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+
+            val profileFile = game?.folderPath?.let { File(File(it, GameProfileStore.SIDECAR_DIR), GameProfileStore.PROFILE_FILE) }
+            if (profileFile != null && profileFile.isFile) {
+                zip.putNextEntry(ZipEntry("profile.json"))
+                zip.write(profileFile.readBytes())
+                zip.closeEntry()
+            }
+
+            var logBytes = 0L
+            val candidates = mutableListOf<File>()
+            game?.folderPath?.let { folder ->
+                val dir = File(File(folder, GameProfileStore.SIDECAR_DIR), "logs")
+                candidates += dir.listFiles()?.filter { it.isFile } ?: emptyList()
+            }
+            candidates += tombstoneDir().listFiles()?.filter { it.isFile } ?: emptyList()
+            candidates.sortedByDescending { it.lastModified() }.forEach { file ->
+                if (logBytes >= MAX_LOG_BYTES) return@forEach
+                val bytes = file.readBytes()
+                if (logBytes + bytes.size > MAX_LOG_BYTES && logBytes > 0) return@forEach
+                zip.putNextEntry(ZipEntry("logs/${file.name}"))
+                zip.write(bytes)
+                zip.closeEntry()
+                logBytes += bytes.size
+            }
+
+            zip.putNextEntry(ZipEntry("device.txt"))
+            zip.write(deviceInfoProvider().toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+
+            zip.putNextEntry(ZipEntry("README.txt"))
+            zip.write(README_TEXT.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        return outFile
+    }
+
+    private fun deviceInfo(): String = deviceInfoProvider()
+
+    companion object {
+        private const val MAX_LOG_BYTES = 10L * 1024 * 1024
+
+        internal fun deviceInfo(context: Context): String {
+            val versionName = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull() ?: "unknown"
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ssZ", Locale.US).format(Date())
+            return """
+                NexArch Shell diagnostics bundle
+                exported: $stamp
+                app version: $versionName
+                device: ${Build.MANUFACTURER} ${Build.MODEL}
+                android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})
+                abi: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}
+                """.trimIndent() + "\n"
+        }
+
+        private const val README_TEXT =
+            "NexArch Shell diagnostics bundle\n" +
+                "==============================\n\n" +
+                "sessions.json - one object per launch (presented verdict, exit code, steps, profile snapshot)\n" +
+                "profile.json  - the game's sidecar profile at export time (if present)\n" +
+                "logs/         - per-session engine logs, newest first, capped at 10 MB total\n" +
+                "device.txt    - device and app version information\n\n" +
+                "No game files are included in this bundle.\n"
+
+        internal fun sessionsJson(sessions: List<PlaySession>): String {
+            val rows = sessions.joinToString(",") { session ->
+                buildString {
+                    append('{')
+                    append("\"id\":").append(jsonString(session.id)).append(',')
+                    append("\"gameId\":").append(session.gameId?.let(::jsonString) ?: "null").append(',')
+                    append("\"startedAt\":").append(session.startedAt).append(',')
+                    append("\"endedAt\":").append(session.endedAt ?: "null").append(',')
+                    append("\"exitCode\":").append(session.exitCode ?: "null").append(',')
+                    append("\"presented\":").append(session.presented).append(',')
+                    append("\"framesPresented\":").append(session.framesPresented).append(',')
+                    append("\"stepsExecuted\":").append(session.stepsExecuted).append(',')
+                    append("\"apiCalls\":").append(session.apiCalls).append(',')
+                    append("\"profileSnapshot\":").append(jsonString(session.profileSnapshot)).append(',')
+                    append("\"failureCode\":").append(session.failureCode ?: "null").append(',')
+                    append("\"ephemeral\":").append(session.ephemeral)
+                    append('}')
+                }
+            }
+            return "[$rows]\n"
+        }
+
+        private fun jsonString(value: String): String = buildString {
+            append('"')
+            for (ch in value) {
+                when (ch) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch.code < 0x20) append("\\u%04x".format(ch.code)) else append(ch)
+                }
+            }
+            append('"')
+        }
+    }
+}

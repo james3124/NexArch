@@ -1,13 +1,16 @@
 package dev.nexarch.data.library
 
 import dev.nexarch.data.db.GameDao
+import dev.nexarch.data.db.PlaySessionDao
 import dev.nexarch.data.db.toDomain
 import dev.nexarch.data.db.toEntity
+import dev.nexarch.domain.model.FAILURE_PROCESS_DIED
 import dev.nexarch.data.files.GameProfileStore
 import dev.nexarch.domain.library.GameSort
 import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.Game
 import dev.nexarch.domain.model.GameState
+import dev.nexarch.domain.model.PlaySession
 import dev.nexarch.domain.session.GameProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +29,7 @@ import java.util.UUID
  */
 class LibraryRepositoryImpl(
     private val dao: GameDao,
+    private val sessionsDao: PlaySessionDao,
     private val profileStore: GameProfileStore = GameProfileStore(),
 ) : LibraryRepository {
 
@@ -96,6 +100,35 @@ class LibraryRepositoryImpl(
     }
 
     override suspend fun remove(gameId: String) = dao.delete(gameId)
+
+    override suspend fun recordSessionStart(session: PlaySession) {
+        sessionsDao.upsert(session.toEntity())
+    }
+
+    override suspend fun recordSessionEnd(session: PlaySession) {
+        sessionsDao.upsert(session.toEntity())
+        session.gameId?.let { sessionsDao.pruneForGame(it) }
+    }
+
+    override suspend fun sessionsForGame(gameId: String): List<PlaySession> =
+        sessionsDao.forGame(gameId).map { it.toDomain() }
+
+    override suspend fun recentSessions(limit: Int): List<PlaySession> =
+        sessionsDao.recent(limit).map { it.toDomain() }
+
+    override suspend fun closeDanglingSessions() {
+        sessionsDao.dangling().forEach { entity ->
+            sessionsDao.upsert(
+                entity.copy(
+                    endedAt = entity.startedAt,
+                    failureCode = FAILURE_PROCESS_DIED,
+                ),
+            )
+        }
+    }
+
+    override suspend fun gameFolders(): List<File> =
+        dao.observeAll().first().map { File(it.folderPath) }
 
     override suspend fun profileFor(game: Game): GameProfile =
         withContext(Dispatchers.IO) {

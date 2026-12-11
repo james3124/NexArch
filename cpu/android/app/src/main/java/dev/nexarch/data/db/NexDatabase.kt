@@ -4,14 +4,17 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.AutoMigration
 
 @Database(
-    entities = [GameEntity::class],
-    version = 1,
+    entities = [GameEntity::class, PlaySessionEntity::class],
+    version = 2,
     exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
 )
 abstract class NexDatabase : RoomDatabase() {
     abstract fun gameDao(): GameDao
+    abstract fun playSessionDao(): PlaySessionDao
 
     companion object {
         @Volatile
