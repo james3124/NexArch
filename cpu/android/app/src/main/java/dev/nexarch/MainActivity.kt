@@ -2,10 +2,13 @@ package dev.nexarch
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import dev.nexarch.bridge.PlayInputRouter
 import dev.nexarch.service.ImportService
 import dev.nexarch.ui.NexNavHost
 import dev.nexarch.ui.theme.NexArchTheme
@@ -40,6 +43,16 @@ class MainActivity : ComponentActivity() {
         intent?.getStringExtra(ImportService.EXTRA_OPEN_GAME)?.let { gameId ->
             (application as NexArchApplication).container.pendingOpenGame.value = gameId
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        PlayInputRouter.keyHandler?.invoke(event)?.let { if (it) return true }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        PlayInputRouter.motionHandler?.invoke(event)
+        return super.onGenericMotionEvent(event)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

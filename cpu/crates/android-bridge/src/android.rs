@@ -31,7 +31,7 @@ use gfx_android::ffi::{
 };
 use gfx_core::{InputEvent, InputRing};
 use jni::JNIEnv;
-use jni::objects::{JClass, JObject, JObjectArray, JString};
+use jni::objects::{JClass, JFloatArray, JObject, JObjectArray, JString};
 use jni::sys::{JNIEnv as RawJniEnv, jbyteArray, jfloat, jint, jlong, jobject};
 use nexarch_audio::{AudioSink, Sink};
 use nexarch_core::SessionConfig;
@@ -70,6 +70,9 @@ struct Shared {
     /// Entries already copied from the session logger.
     log_seen: Mutex<usize>,
     pending_resize: Mutex<Option<(u32, u32)>>,
+    /// Latest host gamepad snapshots per slot (plan §12.2), applied
+    /// to the guest input state on the render thread each frame.
+    gamepad: Mutex<[nexarch_input::Gamepad; 4]>,
     started: Instant,
 }
 
@@ -401,6 +404,7 @@ fn create(
         log_buffer: Mutex::new(String::new()),
         log_seen: Mutex::new(0),
         pending_resize: Mutex::new(None),
+        gamepad: Mutex::new([nexarch_input::Gamepad::default(); 4]),
         started: Instant::now(),
     });
     let input = Arc::new(InputRing::new());
@@ -469,6 +473,15 @@ fn render_loop(
             let mut sink = session.audio_sink();
             let mut scratch = [0i16; 4096];
             while sink.drain(&mut scratch) > 0 {}
+        }
+        {
+            let pads = lock(&shared.gamepad);
+            for (slot, pad) in pads.iter().enumerate() {
+                session
+                    .session_mut()
+                    .win32
+                    .set_host_gamepad(slot as u32, *pad);
+            }
         }
         match session.frame() {
             Ok(_) => {
@@ -646,6 +659,47 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeKey(
                 code: scan_code.max(0) as u32,
                 pressed: down != 0,
             });
+        }
+    });
+}
+
+/// `nativeGamepad(packed)` — physical controller snapshot:
+/// `[slot, lx, ly, rx, ry, lt, rt, buttons]` with Android axis
+/// conventions (Y down-positive; inverted here for XInput's
+/// up-positive sticks). Stored per slot, applied by the render
+/// thread via `Win32::set_host_gamepad` (plan §12.2).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeGamepad(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    packed: JFloatArray<'_>,
+) {
+    contain((), || {
+        let length = env.get_array_length(&packed).unwrap_or(0).max(0) as usize;
+        if length < 8 {
+            return;
+        }
+        let mut values = vec![0f32; length];
+        if env.get_float_array_region(&packed, 0, &mut values).is_err() {
+            return;
+        }
+        let stick = |value: f32| -> i16 {
+            (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
+        };
+        let trigger = |value: f32| -> u8 {
+            (value.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        let slot = (values[0] as i32).clamp(0, 3) as usize;
+        let pad = nexarch_input::Gamepad {
+            buttons: values[7] as u16,
+            left_stick: (stick(values[1]), stick(-values[2])),
+            right_stick: (stick(values[3]), stick(-values[4])),
+            left_trigger: trigger(values[5]),
+            right_trigger: trigger(values[6]),
+            packet: 0,
+        };
+        if let Some(slot_ref) = lock(&SESSION).as_ref() {
+            lock(&slot_ref.shared.gamepad)[slot] = pad;
         }
     });
 }

@@ -1,6 +1,12 @@
 package dev.nexarch.ui.play
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -26,7 +33,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -36,14 +48,18 @@ import dev.nexarch.AppContainer
 import dev.nexarch.NexView
 import dev.nexarch.R
 import dev.nexarch.bridge.AudioEngine
+import dev.nexarch.bridge.GamepadInput
 import dev.nexarch.bridge.LogPump
 import dev.nexarch.bridge.NexBridge
+import dev.nexarch.bridge.PlayInputRouter
 import dev.nexarch.bridge.SessionHandle
 import dev.nexarch.data.settings.Settings
 import dev.nexarch.domain.model.Game
 import dev.nexarch.domain.model.PlaySession
 import dev.nexarch.domain.session.GameProfile
+import dev.nexarch.domain.session.InputMode
 import dev.nexarch.domain.session.LaunchFactory
+import dev.nexarch.domain.session.TouchLayout
 import dev.nexarch.domain.session.ProfilePreset
 import dev.nexarch.ui.theme.Dimens
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +78,7 @@ import java.util.UUID
  * as a titled card instead of a silent black screen.
  */
 @Composable
-fun PlayScreen(container: AppContainer, gameId: String?) {
+fun PlayScreen(container: AppContainer, gameId: String?, navController: androidx.navigation.NavController) {
     val context = LocalContext.current
 
     val game by produceState<Game?>(initialValue = null, gameId) {
@@ -95,6 +111,7 @@ fun PlayScreen(container: AppContainer, gameId: String?) {
             game = game,
             profile = profile,
             params = currentParams,
+            navController = navController,
         )
     }
 }
@@ -105,6 +122,7 @@ private fun PlaySession(
     game: Game?,
     profile: GameProfile?,
     params: Array<String>,
+    navController: androidx.navigation.NavController,
 ) {
     val context = LocalContext.current
     val nexView = remember { NexView(context).apply { launchParams = params } }
@@ -130,6 +148,36 @@ private fun PlaySession(
     }
     var hudOn by remember(hudDefault) { mutableStateOf(hudDefault) }
     var telemetry by remember { mutableStateOf(dev.nexarch.bridge.SessionTelemetry.EMPTY) }
+
+    // --- input mode state (M5, plan §12) ----------------------------------
+    val inputMode = profile?.inputMode ?: InputMode.Direct
+    val touchLayout = remember(profile?.touchLayout, game?.engineKind) {
+        profile?.touchLayout?.let { TouchLayout.fromJson(it) }
+            ?: TouchLayout.defaultsFor(
+                game?.engineKind ?: dev.nexarch.domain.model.EngineKind.UNKNOWN,
+            )
+    }
+    var menuOpen by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var keyboardShown by remember { mutableStateOf(false) }
+    var cursor by remember { mutableStateOf(Offset(400f, 225f)) }
+    var viewSize by remember { mutableStateOf(IntSize(800, 450)) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val activity = context as? Activity
+    val settingsForRotation by container.settings.settings.collectAsState(
+        initial = Settings.DEFAULT,
+    )
+    val allowRotation = (profile?.allowRotation ?: false) ||
+        settingsForRotation.allowRotationInPlay
+
+    fun clampCursor(value: Offset): Offset = Offset(
+        value.x.coerceIn(0f, viewSize.width.toFloat().coerceAtLeast(1f)),
+        value.y.coerceIn(0f, viewSize.height.toFloat().coerceAtLeast(1f)),
+    )
+
+    fun sendTouch(action: Int, pointer: Int) {
+        NexBridge.nativeTouch(action, pointer, cursor.x, cursor.y)
+    }
 
     val scope = rememberCoroutineScope()
     val audioManager = remember(context) {
@@ -217,6 +265,46 @@ private fun PlaySession(
         }
     }
 
+    DisposableEffect(allowRotation, activity) {
+        val previous = activity?.requestedOrientation
+        activity?.requestedOrientation = if (allowRotation) {
+            ActivityInfo.SCREEN_ORIENTATION_USER
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        onDispose {
+            activity?.requestedOrientation =
+                previous ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    BackHandler(enabled = launched && !editing) { menuOpen = true }
+    BackHandler(enabled = editing) {
+        editing = false
+        if (launched) nexView.onResumed()
+    }
+
+    DisposableEffect(launched) {
+        if (launched) {
+            PlayInputRouter.keyHandler = { event ->
+                if (GamepadInput.onKey(event)) {
+                    true
+                } else {
+                    NexBridge.nativeKey(
+                        event.scanCode,
+                        event.action == KeyEvent.ACTION_DOWN,
+                    )
+                    true
+                }
+            }
+            PlayInputRouter.motionHandler = { event -> GamepadInput.onMotion(event) }
+        }
+        onDispose {
+            PlayInputRouter.keyHandler = null
+            PlayInputRouter.motionHandler = null
+        }
+    }
+
     fun startLogPump() {
         val now = System.currentTimeMillis()
         val file = if (game != null) {
@@ -227,8 +315,141 @@ private fun PlaySession(
         logPump.start(file)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { viewSize = it },
+    ) {
         AndroidView(factory = { nexView }, modifier = Modifier.fillMaxSize())
+
+        if (launched && !editing && inputMode == InputMode.Relative) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(launched) {
+                        detectDragGestures(
+                            onDragStart = { sendTouch(0, 0) },
+                            onDragEnd = { sendTouch(1, 0) },
+                            onDragCancel = { sendTouch(1, 0) },
+                            onDrag = { change, dragAmount ->
+                                cursor = clampCursor(
+                                    Offset(
+                                        cursor.x + dragAmount.x * 1.5f,
+                                        cursor.y + dragAmount.y * 1.5f,
+                                    ),
+                                )
+                                sendTouch(2, 0)
+                                change.consume()
+                            },
+                        )
+                    }
+                    .pointerInput(launched) {
+                        detectTapGestures(
+                            onTap = {
+                                sendTouch(0, 0)
+                                sendTouch(1, 0)
+                            },
+                            onLongPress = {
+                                sendTouch(0, 1)
+                                sendTouch(1, 1)
+                            },
+                        )
+                    },
+            )
+        }
+
+        if (launched && !editing && inputMode == InputMode.Overlay) {
+            TouchControlsOverlay(
+                layout = touchLayout,
+                onStickActive = { active -> sendTouch(if (active) 0 else 1, 0) },
+                onStickDelta = { dx, dy ->
+                    cursor = clampCursor(
+                        Offset(cursor.x + dx * 1.5f, cursor.y + dy * 1.5f),
+                    )
+                    sendTouch(2, 0)
+                },
+                onButton = { kind, down ->
+                    val pointer = if (kind == dev.nexarch.domain.session.TouchControlKind.RIGHT_CLICK) 1 else 0
+                    sendTouch(if (down) 0 else 1, pointer)
+                },
+                onKeyButton = { scanCode, down -> NexBridge.nativeKey(scanCode, down) },
+            )
+        }
+
+        if (editing) {
+            TouchControlsEditor(
+                initial = touchLayout,
+                onSave = { newLayout ->
+                    val currentGame = game
+                    val currentProfile = profile
+                    if (currentGame != null && currentProfile != null) {
+                        scope.launch(Dispatchers.IO) {
+                            container.libraryRepository.saveProfile(
+                                currentGame,
+                                currentProfile.copy(touchLayout = newLayout.toJson()),
+                            )
+                        }
+                    }
+                    editing = false
+                    if (launched) nexView.onResumed()
+                },
+                onClose = {
+                    editing = false
+                    if (launched) nexView.onResumed()
+                },
+            )
+        }
+
+        if (menuOpen) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(
+                        Modifier.padding(Dimens.screenPadding),
+                        verticalArrangement = Arrangement.spacedBy(Dimens.spacingSm),
+                    ) {
+                        Text(
+                            game?.title ?: "Game",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Button(onClick = { menuOpen = false }) { Text("Resume") }
+                        TextButton(
+                            onClick = {
+                                if (keyboardShown) {
+                                    keyboardController?.hide()
+                                } else {
+                                    keyboardController?.show()
+                                }
+                                keyboardShown = !keyboardShown
+                            },
+                        ) { Text("Keyboard") }
+                        if (inputMode == InputMode.Overlay) {
+                            TextButton(
+                                onClick = {
+                                    menuOpen = false
+                                    editing = true
+                                    nexView.onPaused()
+                                },
+                            ) { Text("Edit touch controls") }
+                        }
+                        if (game != null) {
+                            TextButton(
+                                onClick = {
+                                    menuOpen = false
+                                    navController.navigate("diagnostics?gameId=${game.id}")
+                                },
+                            ) { Text("Diagnostics") }
+                        }
+                        TextButton(
+                            onClick = {
+                                menuOpen = false
+                                navController.popBackStack()
+                            },
+                        ) { Text("Exit game") }
+                    }
+                }
+            }
+        }
+
         if (hudOn && launched) {
             Surface(
                 modifier = Modifier
@@ -294,6 +515,13 @@ private fun PlaySession(
                         ) {
                             Text(option.label)
                         }
+                    }
+                }
+                if (launched) {
+                    androidx.compose.material3.TextButton(
+                        onClick = { menuOpen = true },
+                    ) {
+                        Text("Menu")
                     }
                 }
                 androidx.compose.material3.TextButton(

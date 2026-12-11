@@ -87,6 +87,12 @@ impl Xinput {
 }
 
 impl Win32 {
+    /// Host gamepad injection (Android bridge): replaces one slot's
+    /// snapshot in the shared input state the guest polls.
+    pub fn set_host_gamepad(&mut self, slot: u32, pad: nexarch_input::Gamepad) {
+        self.input.set_gamepad_state(slot, pad);
+    }
+
     /// Whether an XInput slot is currently connected in the input model.
     fn xinput_connected(&self, slot: u32) -> bool {
         match slot {

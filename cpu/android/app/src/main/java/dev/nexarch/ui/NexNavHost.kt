@@ -132,7 +132,7 @@ fun NexNavHost() {
                 },
             ),
         ) { entry ->
-            PlayScreen(container, entry.arguments?.getString("gameId"))
+            PlayScreen(container, entry.arguments?.getString("gameId"), navController)
         }
         composable("settings") {
             SettingsScreen(container.settings) { navController.popBackStack() }

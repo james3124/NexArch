@@ -57,6 +57,11 @@ object NexBridge {
     @JvmStatic
     external fun nativeKey(scanCode: Int, down: Boolean)
 
+    /** Physical gamepad snapshot: `[slot, lx, ly, rx, ry, lt, rt, buttons]`
+     *  with Android axis conventions (Y down-positive). */
+    @JvmStatic
+    external fun nativeGamepad(packed: FloatArray)
+
     // --- audio ------------------------------------------------------------
     /** Drains interleaved i16 PCM (48 kHz stereo) into [samples]. */
     @JvmStatic

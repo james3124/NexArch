@@ -218,6 +218,28 @@ impl InputState {
         }
     }
 
+    /// Replace a slot's gamepad snapshot from host input (physical
+    /// controllers via the Android bridge). The packet counter
+    /// increments only when the visible state actually changes.
+    pub fn set_gamepad_state(&mut self, slot: u32, pad: Gamepad) {
+        let Some(existing) = self.gamepads.get_mut(slot as usize) else {
+            return;
+        };
+        if existing.buttons == pad.buttons
+            && existing.left_stick == pad.left_stick
+            && existing.right_stick == pad.right_stick
+            && existing.left_trigger == pad.left_trigger
+            && existing.right_trigger == pad.right_trigger
+        {
+            return;
+        }
+        let packet = existing.packet.wrapping_add(1);
+        *existing = Gamepad {
+            packet,
+            ..pad
+        };
+    }
+
     /// Read a gamepad snapshot. Slots `0..4` are always valid; XInput reports
     /// an idle device rather than an error for an unplugged slot, so an
     /// untouched slot returns a zeroed snapshot.

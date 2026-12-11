@@ -1,0 +1,283 @@
+package dev.nexarch.ui.play
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import dev.nexarch.domain.session.TouchControl
+import dev.nexarch.domain.session.TouchControlKind
+import dev.nexarch.domain.session.TouchLayout
+import dev.nexarch.ui.theme.Dimens
+import java.util.UUID
+
+/**
+ * On-screen touch controls over the live surface (plan §7.6):
+ * a virtual stick (relative mouse motion), L/R click buttons,
+ * and remappable key buttons. Positions are fractions of the
+ * surface; the editor below rearranges them per game.
+ */
+@Composable
+fun TouchControlsOverlay(
+    layout: TouchLayout,
+    onStickActive: (Boolean) -> Unit,
+    onStickDelta: (Float, Float) -> Unit,
+    onButton: (TouchControlKind, Boolean) -> Unit,
+    onKeyButton: (Int, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val maxWidthPx = constraints.maxWidth
+        val maxHeightPx = constraints.maxHeight
+        layout.controls.forEach { control ->
+            key(control.id) {
+                TouchControlView(
+                    control = control,
+                    maxWidthPx = maxWidthPx,
+                    maxHeightPx = maxHeightPx,
+                    selected = false,
+                    onStickActive = onStickActive,
+                    onStickDelta = onStickDelta,
+                    onButton = onButton,
+                    onKeyButton = onKeyButton,
+                    onDragTo = null,
+                    onTapSelect = null,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Layout editor overlay (plan §7.6): drag controls to position,
+ * tap one to select, then cycle its kind, scale it, or delete it.
+ * Save persists through the caller's profile write.
+ */
+@Composable
+fun TouchControlsEditor(
+    initial: TouchLayout,
+    onSave: (TouchLayout) -> Unit,
+    onClose: () -> Unit,
+) {
+    var controls by remember { mutableStateOf(initial.controls) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    val selected = controls.firstOrNull { it.id == selectedId }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val maxWidthPx = constraints.maxWidth
+        val maxHeightPx = constraints.maxHeight
+        controls.forEach { control ->
+            key(control.id) {
+                TouchControlView(
+                    control = control,
+                    maxWidthPx = maxWidthPx,
+                    maxHeightPx = maxHeightPx,
+                    selected = control.id == selectedId,
+                    onStickActive = {},
+                    onStickDelta = { _, _ -> },
+                    onButton = { _, _ -> },
+                    onKeyButton = { _, _ -> },
+                    onDragTo = { fx, fy ->
+                        controls = controls.map {
+                            if (it.id == control.id) it.copy(x = fx, y = fy).clamped() else it
+                        }
+                    },
+                    onTapSelect = { selectedId = control.id },
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(Dimens.screenPadding)) {
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacingSm)) {
+                    Button(onClick = {
+                        controls = controls + TouchControl(
+                            kind = TouchControlKind.STICK, x = 0.5f, y = 0.8f,
+                        )
+                    }) { Text("+ Stick") }
+                    Button(onClick = {
+                        controls = controls + TouchControl(
+                            kind = TouchControlKind.LEFT_CLICK, x = 0.8f, y = 0.8f,
+                        )
+                    }) { Text("+ Left") }
+                    Button(onClick = {
+                        controls = controls + TouchControl(
+                            kind = TouchControlKind.RIGHT_CLICK, x = 0.8f, y = 0.6f,
+                        )
+                    }) { Text("+ Right") }
+                    Button(onClick = {
+                        controls = controls + TouchControl(
+                            kind = TouchControlKind.KEY, x = 0.65f, y = 0.8f,
+                        )
+                    }) { Text("+ Key") }
+                }
+                if (selected != null) {
+                    Row(
+                        modifier = Modifier.padding(top = Dimens.spacingSm),
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacingSm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = {
+                                val next = TouchControlKind.entries[
+                                    (selected.kind.ordinal + 1) % TouchControlKind.entries.size
+                                ]
+                                controls = controls.map {
+                                    if (it.id == selected.id) it.copy(kind = next) else it
+                                }
+                            },
+                        ) { Text("Kind: ${selected.kind.name}") }
+                        var scaleValue by remember(selected.id) {
+                            mutableFloatStateOf(selected.scale)
+                        }
+                        Slider(
+                            value = scaleValue,
+                            onValueChange = { scaleValue = it },
+                            valueRange = 0.6f..1.6f,
+                            onValueChangeFinished = {
+                                controls = controls.map {
+                                    if (it.id == selected.id) it.copy(scale = scaleValue) else it
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                controls = controls.filter { it.id != selected.id }
+                                selectedId = null
+                            },
+                        ) { Text("Delete") }
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(top = Dimens.spacingSm),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacingSm),
+                ) {
+                    Button(onClick = { onSave(TouchLayout(controls)) }) { Text("Save layout") }
+                    TextButton(onClick = onClose) { Text("Cancel") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TouchControlView(
+    control: TouchControl,
+    maxWidthPx: Int,
+    maxHeightPx: Int,
+    selected: Boolean,
+    onStickActive: (Boolean) -> Unit,
+    onStickDelta: (Float, Float) -> Unit,
+    onButton: (TouchControlKind, Boolean) -> Unit,
+    onKeyButton: (Int, Boolean) -> Unit,
+    onDragTo: ((Float, Float) -> Unit)?,
+    onTapSelect: (() -> Unit)?,
+) {
+    val sizeDp = 64.dp * control.scale
+    val offsetX = with(androidx.compose.ui.platform.LocalDensity.current) {
+        (maxWidthPx * control.x).toDp()
+    }
+    val offsetY = with(androidx.compose.ui.platform.LocalDensity.current) {
+        (maxHeightPx * control.y).toDp()
+    }
+    val shape = androidx.compose.foundation.shape.CircleShape
+    Box(
+        modifier = Modifier
+            .offset(offsetX - sizeDp / 2, offsetY - sizeDp / 2)
+            .size(sizeDp),
+    ) {
+        Surface(
+            shape = shape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (selected) {
+                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .pointerInput(control.id, control.kind, onDragTo != null) {
+                    if (onDragTo != null) {
+                        detectDragGestures(
+                            onDragStart = { onTapSelect?.invoke() },
+                            onDrag = { change, dragAmount ->
+                                onDragTo(
+                                    (control.x + dragAmount.x / maxWidthPx.toFloat()).coerceIn(0f, 1f),
+                                    (control.y + dragAmount.y / maxHeightPx.toFloat()).coerceIn(0f, 1f),
+                                )
+                                change.consume()
+                            },
+                        )
+                    } else if (onTapSelect != null) {
+                        detectTapGestures(onTap = { onTapSelect.invoke() })
+                    } else {
+                        when (control.kind) {
+                            TouchControlKind.STICK -> detectDragGestures(
+                                onDragStart = { onStickActive(true) },
+                                onDragEnd = { onStickActive(false) },
+                                onDragCancel = { onStickActive(false) },
+                                onDrag = { change, dragAmount ->
+                                    onStickDelta(dragAmount.x, dragAmount.y)
+                                    change.consume()
+                                },
+                            )
+                            TouchControlKind.LEFT_CLICK, TouchControlKind.RIGHT_CLICK ->
+                                detectTapGestures(
+                                    onPress = { onButton(control.kind, true) },
+                                    onRelease = { onButton(control.kind, false) },
+                                    onCancel = { onButton(control.kind, false) },
+                                )
+                            TouchControlKind.KEY -> detectTapGestures(
+                                onPress = { onKeyButton(control.scanCode, true) },
+                                onRelease = { onKeyButton(control.scanCode, false) },
+                                onCancel = { onKeyButton(control.scanCode, false) },
+                            )
+                        }
+                    }
+                },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = when (control.kind) {
+                        TouchControlKind.STICK -> "◉"
+                        TouchControlKind.LEFT_CLICK -> "L"
+                        TouchControlKind.RIGHT_CLICK -> "R"
+                        TouchControlKind.KEY -> "KEY"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+        }
+    }
+}
+
