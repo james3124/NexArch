@@ -102,6 +102,9 @@ fun GameDetailsScreen(
                 ) {
                     Text("Play")
                 }
+                TextButton(onClick = { navController.navigate("diagnostics") }) {
+                    Text("Diagnostics")
+                }
                 TextButton(onClick = { confirmRemove = true }) {
                     Text("Remove from library")
                 }

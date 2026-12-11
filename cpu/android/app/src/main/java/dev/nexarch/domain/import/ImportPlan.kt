@@ -1,0 +1,42 @@
+package dev.nexarch.domain.import
+
+import dev.nexarch.domain.model.EngineKind
+import java.io.File
+
+/** Everything that can stop an import, as data (plan §4.3). */
+sealed interface ImportProblem {
+    data object SourceUnreachable : ImportProblem
+    data object NoExecutable : ImportProblem
+    data class MultipleExecutables(val candidates: List<String>) : ImportProblem
+    data object UnsupportedArchive : ImportProblem
+    data object NotEnoughSpace : ImportProblem
+    data object DuplicateHash : ImportProblem
+    data object ExtractionUnsafe : ImportProblem
+    data object DestinationExists : ImportProblem
+}
+
+/** One executable candidate found by the planner. */
+data class ImportCandidate(
+    val file: File,
+    /** Path relative to the residing folder, '/'-separated. */
+    val relPath: String,
+    val pe: PeInfo?,
+)
+
+/**
+ * The planner's complete output for one source (plan §8.2).
+ * For archives, [sourceFolder] is the extraction destination and
+ * [archiveFile] the zip to extract from (in place, §8.5).
+ */
+data class ImportPlan(
+    val sourceFolder: File,
+    val candidates: List<ImportCandidate>,
+    val suggestedExeRel: String?,
+    val engineKind: EngineKind,
+    val engineConfidence: Float,
+    val totalBytes: Long,
+    val fileCount: Int,
+    val suggestedTitle: String,
+    val problems: List<ImportProblem>,
+    val archiveFile: File? = null,
+)

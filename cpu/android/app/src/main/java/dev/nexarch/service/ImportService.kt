@@ -1,0 +1,205 @@
+package dev.nexarch.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import dev.nexarch.MainActivity
+import dev.nexarch.NexArchApplication
+import dev.nexarch.data.extract.ArchiveExtractor
+import dev.nexarch.data.extract.ExtractCancelled
+import dev.nexarch.data.extract.ExtractException
+import dev.nexarch.domain.import.ImportPlanner
+import dev.nexarch.domain.import.ImportProblem
+import dev.nexarch.domain.import.ImportState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Shared import state bus: the service publishes, the wizard observes. */
+object ImportBus {
+    val state = MutableStateFlow<ImportState>(ImportState.Idle)
+}
+
+/**
+ * Foreground extraction service (plan §17): extracts a zip archive
+ * in place (staged sibling + atomic rename), then registers the
+ * extracted folder through the planner/repository. Progress goes
+ * to both the notification and [ImportBus]; cancellation is
+ * cooperative via [cancelled].
+ */
+class ImportService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cancelled = AtomicBoolean(false)
+
+    override fun onCreate() {
+        super.onCreate()
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Importing games",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CANCEL) {
+            cancelled.set(true)
+            return START_STICKY
+        }
+        val zipPath = intent?.getStringExtra(EXTRA_ZIP).orEmpty()
+        val destPath = intent?.getStringExtra(EXTRA_DEST).orEmpty()
+        val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty()
+        val preset = intent?.getStringExtra(EXTRA_PRESET) ?: "Medium"
+        if (zipPath.isEmpty() || destPath.isEmpty()) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        startForegroundWith(buildNotification("Extracting…", 0, 0))
+        scope.launch {
+            try {
+                ImportBus.state.value = ImportState.Registering
+                withContext(Dispatchers.IO) { cleanStaleStaging(File(destPath)) }
+                ArchiveExtractor().extract(
+                    zip = File(zipPath),
+                    destDir = File(destPath),
+                    cancelled = cancelled,
+                    onProgress = { done, total, bytes, bytesTotal ->
+                        ImportBus.state.value =
+                            ImportState.Extracting(done, total, bytes, bytesTotal)
+                        notifyProgress(done, total)
+                    },
+                )
+                ImportBus.state.value = ImportState.Registering
+                val game = withContext(Dispatchers.IO) {
+                    val plan = ImportPlanner.planFolder(File(destPath))
+                    val container = (application as NexArchApplication).container
+                    container.libraryRepository.registerPlanned(
+                        folder = File(destPath),
+                        exeRelPath = plan.suggestedExeRel ?: "",
+                        title = title.ifBlank { plan.suggestedTitle },
+                        presetName = preset,
+                        engineKind = plan.engineKind,
+                        confidence = plan.engineConfidence,
+                        sizeBytes = plan.totalBytes,
+                    )
+                }
+                ImportBus.state.value = ImportState.Done(game.id)
+                (application as NexArchApplication).container.pendingOpenGame.value = game.id
+                notifyDone(game.title, game.id)
+            } catch (e: ExtractCancelled) {
+                ImportBus.state.value = ImportState.Cancelled
+            } catch (e: ExtractException) {
+                ImportBus.state.value = ImportState.Failed(e.problem)
+                notifyFailed("Import failed")
+            } catch (e: Exception) {
+                ImportBus.state.value = ImportState.Failed(ImportProblem.SourceUnreachable)
+                notifyFailed("Import failed: ${e.message ?: "unknown error"}")
+            } finally {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        cancelled.set(true)
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun cleanStaleStaging(dest: File) {
+        val parent = dest.absoluteFile.parentFile ?: return
+        File(parent, dest.name + ArchiveExtractor.STAGING_SUFFIX).deleteRecursively()
+    }
+
+    private fun startForegroundWith(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIF_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+    }
+
+    private fun buildNotification(text: String, done: Int, total: Int): Notification {
+        val cancelIntent = Intent(this, ImportService::class.java).setAction(ACTION_CANCEL)
+        val cancelPending = PendingIntent.getService(
+            this, 0, cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val percent = if (total > 0) (done * 100 / total) else 0
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Importing game")
+            .setContentText(text)
+            .setProgress(100, percent, total == 0)
+            .setOngoing(true)
+            .addAction(0, "Cancel", cancelPending)
+            .build()
+    }
+
+    private fun notifyProgress(done: Int, total: Int) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(NOTIF_ID, buildNotification("Extracting…", done, total))
+    }
+
+    private fun notifyDone(title: String, gameId: String) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_GAME, gameId)
+        }
+        val pending = PendingIntent.getActivity(
+            this, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Import complete")
+            .setContentText(title)
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID + 1, notification)
+    }
+
+    private fun notifyFailed(text: String) {
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("Import failed")
+            .setContentText(text)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID + 1, notification)
+    }
+
+    companion object {
+        const val ACTION_CANCEL = "dev.nexarch.action.CANCEL_IMPORT"
+        const val EXTRA_ZIP = "zip"
+        const val EXTRA_DEST = "dest"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_PRESET = "preset"
+        const val EXTRA_OPEN_GAME = "open_game"
+        private const val CHANNEL_ID = "imports"
+        private const val NOTIF_ID = 1001
+    }
+}

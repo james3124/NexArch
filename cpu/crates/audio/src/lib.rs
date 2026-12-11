@@ -544,7 +544,7 @@ impl Resampler {
 /// 4. [`WaveOut::pause`], [`WaveOut::resume`], [`WaveOut::reset`] (drop all
 ///    queued buffers) and [`WaveOut::close`] mirror the Win32 calls.
 pub struct WaveOut {
-    sink: Box<dyn AudioSink>,
+    sink: Box<dyn AudioSink + Send>,
     source_rate: u32,
     channels: usize,
     resampler: Resampler,
@@ -557,17 +557,17 @@ pub struct WaveOut {
 
 impl WaveOut {
     /// Open a stereo stream at `source_rate` Hz.
-    pub fn new(sink: impl AudioSink + 'static, source_rate: u32) -> Result<Self> {
+    pub fn new(sink: impl AudioSink + Send + 'static, source_rate: u32) -> Result<Self> {
         Self::open(sink, source_rate, 2)
     }
 
     /// Open a stream with an explicit channel count (1 = mono, 2 = stereo).
-    pub fn open(sink: impl AudioSink + 'static, source_rate: u32, channels: u8) -> Result<Self> {
+    pub fn open(sink: impl AudioSink + Send + 'static, source_rate: u32, channels: u8) -> Result<Self> {
         Self::with_boxed(Box::new(sink), source_rate, channels)
     }
 
     /// Open a stream over an already-boxed sink.
-    pub fn with_boxed(sink: Box<dyn AudioSink>, source_rate: u32, channels: u8) -> Result<Self> {
+    pub fn with_boxed(sink: Box<dyn AudioSink + Send>, source_rate: u32, channels: u8) -> Result<Self> {
         if source_rate == 0 || sink.sample_rate() == 0 {
             return Err(NexError::InvalidConfig("sample rate must be nonzero"));
         }
@@ -739,36 +739,36 @@ impl WaveOut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     /// A sink whose recordings remain observable after it is moved into a
     /// `WaveOut`, avoiding any need to downcast the boxed trait object.
     #[derive(Clone)]
     struct SharedSink {
         rate: u32,
-        samples: Rc<RefCell<Vec<i16>>>,
-        writes: Rc<Cell<usize>>,
+        samples: Arc<Mutex<Vec<i16>>>,
+        writes: Arc<AtomicUsize>,
     }
 
     impl SharedSink {
         fn new(rate: u32) -> Self {
             Self {
                 rate,
-                samples: Rc::new(RefCell::new(Vec::new())),
-                writes: Rc::new(Cell::new(0)),
+                samples: Arc::new(Mutex::new(Vec::new())),
+                writes: Arc::new(AtomicUsize::new(0)),
             }
         }
 
         fn samples(&self) -> Vec<i16> {
-            self.samples.borrow().clone()
+            self.samples.lock().unwrap().clone()
         }
     }
 
     impl AudioSink for SharedSink {
         fn write(&mut self, pcm: &[i16]) -> Result<()> {
-            self.samples.borrow_mut().extend_from_slice(pcm);
-            self.writes.set(self.writes.get() + 1);
+            self.samples.lock().unwrap().extend_from_slice(pcm);
+            self.writes.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
 
@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(out.poll().unwrap(), 2);
         assert_eq!(out.poll().unwrap(), 0);
         assert_eq!(sink.samples(), [1, 2, 3, 4]);
-        assert_eq!(sink.writes.get(), 2);
+        assert_eq!(sink.writes.load(Ordering::Relaxed), 2);
         assert_eq!(out.played_samples(), 2);
 
         out.write(&[5, 6]).unwrap();

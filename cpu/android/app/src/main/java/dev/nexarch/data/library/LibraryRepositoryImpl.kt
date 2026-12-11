@@ -60,6 +60,38 @@ class LibraryRepositoryImpl(
             game
         }
 
+    override suspend fun registerPlanned(
+        folder: File,
+        exeRelPath: String,
+        title: String,
+        presetName: String,
+        engineKind: dev.nexarch.domain.model.EngineKind,
+        confidence: Float,
+        sizeBytes: Long,
+        sha256: String,
+        treeUri: String?,
+    ): Game = withContext(Dispatchers.IO) {
+        val exeFile = if (exeRelPath.isNotEmpty()) File(folder, exeRelPath) else null
+        val game = Game(
+            id = UUID.randomUUID().toString(),
+            title = title.ifBlank { folder.name.ifBlank { "Game" } },
+            titleCustomised = title.isNotBlank(),
+            engineKind = engineKind,
+            engineConfidence = confidence,
+            exeRelPath = exeRelPath,
+            folderPath = folder.absolutePath,
+            treeUri = treeUri,
+            exeSha256 = sha256.ifEmpty { exeFile?.takeIf { it.isFile }?.let(::sha256) ?: "" },
+            sizeBytes = sizeBytes,
+            presetName = presetName,
+            state = if (exeFile != null && exeFile.isFile) GameState.READY else GameState.BROKEN,
+            createdAt = System.currentTimeMillis(),
+        )
+        dao.upsert(game.toEntity())
+        writeSidecarProfile(folder, presetName)
+        game
+    }
+
     override suspend fun remove(gameId: String) = dao.delete(gameId)
 
     override suspend fun refreshStates() {
@@ -120,16 +152,19 @@ class LibraryRepositoryImpl(
         return total
     }
 
-    private fun writeSidecarProfile(folder: File) {
+    private fun writeSidecarProfile(folder: File, presetName: String = "Medium") {
         runCatching {
             val sidecar = File(folder, ".nexarch")
             sidecar.mkdirs()
             val profile = File(sidecar, "profile.json")
             if (!profile.exists()) {
+                val steps = dev.nexarch.domain.session.ProfilePreset.entries
+                    .firstOrNull { it.label.equals(presetName, ignoreCase = true) }
+                    ?.stepsPerFrame ?: 60_000
                 val json = JSONObject()
                     .put("schema", 1)
-                    .put("preset", "Medium")
-                    .put("step_budget", 60_000)
+                    .put("preset", presetName)
+                    .put("step_budget", steps)
                     .put("resolution_scale", 1.0)
                     .put("input_mode", "Direct")
                     .put("audio_enabled", true)

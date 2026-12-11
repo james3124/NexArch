@@ -82,6 +82,12 @@ impl<S: Surface> NativeSession<S> {
         );
     }
 
+    /// Override the per-frame translation budget directly (custom
+    /// profiles from the Kotlin profile editor, plan §11.2).
+    pub fn set_step_budget(&mut self, steps: u64) {
+        self.profile.max_steps = steps.max(1);
+    }
+
     /// Current profile id.
     #[must_use]
     pub fn profile(&self) -> &str {

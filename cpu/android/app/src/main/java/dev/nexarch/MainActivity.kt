@@ -1,10 +1,12 @@
 package dev.nexarch
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import dev.nexarch.service.ImportService
 import dev.nexarch.ui.NexNavHost
 import dev.nexarch.ui.theme.NexArchTheme
 
@@ -20,10 +22,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        handleOpenIntent(intent)
         setContent {
             NexArchTheme {
                 NexNavHost()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenIntent(intent)
+    }
+
+    private fun handleOpenIntent(intent: Intent?) {
+        intent?.getStringExtra(ImportService.EXTRA_OPEN_GAME)?.let { gameId ->
+            (application as NexArchApplication).container.pendingOpenGame.value = gameId
         }
     }
 

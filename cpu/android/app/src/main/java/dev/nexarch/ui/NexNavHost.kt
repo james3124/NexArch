@@ -27,6 +27,7 @@ import dev.nexarch.NexArchApplication
 import dev.nexarch.R
 import dev.nexarch.ui.browse.FileBrowserScreen
 import dev.nexarch.ui.details.GameDetailsScreen
+import dev.nexarch.ui.import.ImportWizardScreen
 import dev.nexarch.ui.library.LibraryScreen
 import dev.nexarch.ui.onboarding.OnboardingScreen
 import dev.nexarch.ui.play.PlayScreen
@@ -51,6 +52,16 @@ fun NexNavHost() {
         if (onboardingDone && pendingPick) {
             navController.navigate("browse?pick=true")
             pendingPick = false
+        }
+    }
+
+    // Import-service completions ask to open the new game (plan §17.2).
+    LaunchedEffect(container.pendingOpenGame) {
+        container.pendingOpenGame.collect { id ->
+            if (id != null && onboardingDone) {
+                container.pendingOpenGame.value = null
+                navController.navigate("details/$id")
+            }
         }
     }
 
@@ -102,6 +113,31 @@ fun NexNavHost() {
                 onBack = { navController.popBackStack() },
             )
         }
+        composable("import") { ImportWizardScreen(navController, container) }
+        composable("diagnostics") { DiagnosticsStubScreen(navController) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DiagnosticsStubScreen(navController: NavController) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Diagnostics") },
+                navigationIcon = {
+                    TextButton(onClick = { navController.popBackStack() }) { Text("←") }
+                },
+            )
+        },
+    ) { padding ->
+        Text(
+            text = "Session history, logs, and export arrive in the next milestone.",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier
+                .padding(padding)
+                .padding(Dimens.screenPadding),
+        )
     }
 }
 

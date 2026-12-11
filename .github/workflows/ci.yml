@@ -83,7 +83,7 @@ jobs:
       - name: gradle assemble
         run: |
           if [ -x ./gradlew ]; then G=./gradlew; else G=gradle; fi
-          "$G" --no-daemon -PskipCargo assembleDebug assembleRelease
+          "$G" --no-daemon -PskipCargo testDebugUnitTest assembleDebug assembleRelease
         working-directory: cpu/android
 
       - name: upload apks

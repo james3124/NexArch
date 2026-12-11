@@ -23,6 +23,21 @@ interface LibraryRepository {
      */
     suspend fun registerFolder(folder: File, treeUri: String? = null): Game
 
+    /** Full registration from a planner result (M2 wizard/service):
+     *  chosen executable, detected engine, user-confirmed title and
+     *  preset. Hash is computed here when [sha256] is empty. */
+    suspend fun registerPlanned(
+        folder: File,
+        exeRelPath: String,
+        title: String,
+        presetName: String,
+        engineKind: dev.nexarch.domain.model.EngineKind,
+        confidence: Float,
+        sizeBytes: Long,
+        sha256: String = "",
+        treeUri: String? = null,
+    ): Game
+
     /** Unregister only; game files and sidecar stay on disk. */
     suspend fun remove(gameId: String)
 

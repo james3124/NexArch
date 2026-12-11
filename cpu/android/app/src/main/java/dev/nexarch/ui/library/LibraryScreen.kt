@@ -53,20 +53,6 @@ fun LibraryScreen(navController: NavController, repository: LibraryRepository) {
         onDispose { viewModel.clear() }
     }
 
-    val previousEntry = navController.previousBackStackEntry
-    LaunchedEffect(previousEntry, viewModel) {
-        viewModel.onRegistered = { game ->
-            navController.navigate("details/${game.id}")
-        }
-        previousEntry?.savedStateHandle
-            ?.getStateFlow<String?>("picked_folder", null)
-            ?.collectLatest { path ->
-                if (path != null) {
-                    previousEntry.savedStateHandle["picked_folder"] = null
-                    viewModel.registerFolder(path)
-                }
-            }
-    }
     LaunchedEffect(Unit) { viewModel.refresh() }
 
     val games by viewModel.games.collectAsState()
@@ -97,7 +83,7 @@ fun LibraryScreen(navController: NavController, repository: LibraryRepository) {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { navController.navigate("browse?pick=true") }) {
+            FloatingActionButton(onClick = { navController.navigate("import") }) {
                 Text(stringResource(R.string.add_game))
             }
         },
@@ -137,7 +123,7 @@ fun LibraryScreen(navController: NavController, repository: LibraryRepository) {
                         modifier = Modifier.padding(top = Dimens.spacingSm),
                     )
                     Button(
-                        onClick = { navController.navigate("browse?pick=true") },
+                        onClick = { navController.navigate("import") },
                         modifier = Modifier.padding(top = Dimens.spacingLg),
                     ) {
                         Text(stringResource(R.string.add_game))
