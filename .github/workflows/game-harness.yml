@@ -1,0 +1,70 @@
+name: game-harness
+
+# Manual only: the real-game smoke harness needs the actual game files,
+# which are never committed. Register a self-hosted runner with the
+# labels [self-hosted, linux, nexarch-game] on a host that has the game
+# tree at the default exe path (or pass `exe` as an input).
+# On GitHub-hosted runners this job stays queued forever (no such
+# runner) — that is intentional; hosted CI coverage is ci.yml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "Guest instruction budget"
+        default: "200000000"
+        required: true
+      exe:
+        description: "Path to the game exe on the runner"
+        default: "/home/Project/games/HokagesAdoptedSon-1.3-win/HokagesAdoptedSon.exe"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  game:
+    name: real_game_hokage
+    runs-on: [self-hosted, linux, nexarch-game]
+    timeout-minutes: 420
+    defaults:
+      run:
+        working-directory: cpu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "stable"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cpu -> cpu/target
+
+      - name: build harness (release)
+        run: CARGO_BUILD_JOBS=4 cargo test --release -p nexarch-core --test real_game_hokage --no-run
+
+      - name: run harness
+        env:
+          NEXARCH_GAME_STEPS: ${{ inputs.steps }}
+          NEXARCH_GAME_EXE: ${{ inputs.exe }}
+          NEXARCH_GAME_PPM: ${{ github.workspace }}/renpy_frame.ppm
+        run: |
+          set -o pipefail
+          cargo test --release -p nexarch-core --test real_game_hokage -- --ignored --nocapture 2>&1 \
+            | tee "$GITHUB_WORKSPACE/game-run.log" \
+            | grep --line-buffered -E "PROGRESS|PRESENT|run_steps budget|test result|panicked|FAILED|saved PPM"
+
+      - name: upload frame + log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renpy-frame
+          path: |
+            renpy_frame.ppm
+            game-run.log
+          if-no-files-found: warn
