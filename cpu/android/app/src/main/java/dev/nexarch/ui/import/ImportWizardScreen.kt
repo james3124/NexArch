@@ -1,5 +1,8 @@
 package dev.nexarch.ui.import
 
+import dev.nexarch.R
+import androidx.compose.ui.res.stringResource
+
 import dev.nexarch.ui.components.BackButton
 
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -178,8 +181,8 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
     if (showDiscardImport) {
         AlertDialog(
             onDismissRequest = { showDiscardImport = false },
-            title = { Text("Discard import?") },
-            text = { Text("The import in progress will be cancelled. Nothing is added to your library.") },
+            title = { Text(stringResource(R.string.import_discard_import)) },
+            text = { Text(stringResource(R.string.import_the_import_in_progress_will_be_cancelled_nothing_is_adde)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -187,10 +190,10 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                         viewModel.cancel()
                         navController.popBackStack()
                     },
-                ) { Text("Discard") }
+                ) { Text(stringResource(R.string.import_discard)) }
             },
             dismissButton = {
-                TextButton(onClick = { showDiscardImport = false }) { Text("Keep importing") }
+                TextButton(onClick = { showDiscardImport = false }) { Text(stringResource(R.string.import_keep_importing)) }
             },
         )
     }
@@ -206,7 +209,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Add game") },
+                title = { Text(stringResource(R.string.add_game)) },
                 navigationIcon = {
                     BackButton(onClick = ::onWizardBack)
                 },
@@ -223,22 +226,20 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
         ) {
             when (val current = state) {
                 ImportState.Idle -> {
-                    Text(
-                        "Choose where the game lives. It stays there — NexArch registers the folder and plays from it in place.",
+                    Text(stringResource(R.string.import_choose_where_the_game_lives_it_stays_there_nexarch_regis),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Button(onClick = { navController.navigate("browse?pick=true") }) {
-                        Text("Game folder on this device")
+                        Text(stringResource(R.string.import_game_folder_on_this_device))
                     }
                     Button(onClick = { treeLauncher.launch(null) }) {
-                        Text("Choose via system picker")
+                        Text(stringResource(R.string.import_choose_via_system_picker))
                     }
                     Button(onClick = { launchZipPicker() }) {
-                        Text("ZIP archive (extracted in place)")
+                        Text(stringResource(R.string.import_zip_archive_extracted_in_place))
                     }
                     if (notifDenied) {
-                        Text(
-                            "Notifications are off, so import progress will show only inside the app. Extraction still runs.",
+                        Text(stringResource(R.string.import_notifications_are_off_so_import_progress_will_show_only),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -248,20 +249,20 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                             exeLauncher.launch(arrayOf("application/x-msdownload", "application/octet-stream"))
                         },
                     ) {
-                        Text("Single executable file")
+                        Text(stringResource(R.string.import_single_executable_file))
                     }
                 }
 
                 is ImportState.Scanning -> {
-                    Text("Scanning…", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.import_scanning), style = MaterialTheme.typography.titleMedium)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
                 is ImportState.AwaitingConfirm -> {
                     val plan = current.plan
-                    Text("Found your game", style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.details_found_your_game), style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        "Engine: ${plan.engineKind.label} · Size: ${formatBytes(plan.totalBytes)} · Files: ${plan.fileCount}",
+                        stringResource(R.string.import_engine_line, plan.engineKind.label, formatBytes(plan.totalBytes), plan.fileCount),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -280,7 +281,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                         )
                     }
                     if (plan.archiveFile != null) {
-                        Text("Archive will be extracted in place to:", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.import_archive_will_be_extracted_in_place_to), style = MaterialTheme.typography.bodyMedium)
                         Text(
                             viewModel.destParentPath?.let { "$it/${plan.sourceFolder.name}" }
                                 ?: plan.sourceFolder.absolutePath,
@@ -291,9 +292,8 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                             onClick = {
                                 navController.navigate("browse?pick=true&action=dest")
                             },
-                        ) { Text("Choose extraction folder…") }
-                        Text(
-                            "Executable is auto-detected after extraction.",
+                        ) { Text(stringResource(R.string.import_choose_extraction_folder)) }
+                        Text(stringResource(R.string.import_executable_is_auto_detected_after_extraction),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -303,15 +303,14 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                                     checked = viewModel.overwriteConfirmed,
                                     onCheckedChange = viewModel::updateOverwriteConfirmed,
                                 )
-                                Text(
-                                    "Folder already exists — overwrite its contents",
+                                Text(stringResource(R.string.import_folder_already_exists_overwrite_its_contents),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
                     } else {
-                        Text("Executable:", style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.import_executable), style = MaterialTheme.typography.titleMedium)
                         plan.candidates.forEach { candidate ->
                             Row(
                                 modifier = Modifier
@@ -328,7 +327,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                                     Text(candidate.relPath, style = MaterialTheme.typography.bodyMedium)
                                     candidate.pe?.let { pe ->
                                         Text(
-                                            "${pe.machine.name} · ${pe.productName ?: pe.fileDescription ?: ""}",
+                                            stringResource(R.string.import_pe_line, pe.machine.name, pe.productName ?: pe.fileDescription ?: ""),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -338,8 +337,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                         }
                     }
                     plan.problems.filterIsInstance<ImportProblem.MultipleExecutables>().firstOrNull()?.let {
-                        Text(
-                            "Several executables found — pick the game's main file above.",
+                        Text(stringResource(R.string.import_several_executables_found_pick_the_game_s_main_file_abov),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -347,18 +345,18 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                     OutlinedTextField(
                         value = viewModel.title,
                         onValueChange = viewModel::updateTitle,
-                        label = { Text("Title") },
+                        label = { Text(stringResource(R.string.import_title)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text("Profile:", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.import_profile), style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm)) {
                         ProfilePreset.entries.forEach { option ->
                             Button(
                                 onClick = { viewModel.updatePreset(option) },
                                 enabled = viewModel.preset != option,
                             ) {
-                                Text("${option.label} · ${option.stepsPerFrame / 1000}k")
+                                Text(stringResource(R.string.import_preset_button, option.label, option.stepsPerFrame / 1000))
                             }
                         }
                     }
@@ -367,7 +365,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                             checked = viewModel.playAfter,
                             onCheckedChange = viewModel::updatePlayAfter,
                         )
-                        Text("Play after import", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.import_play_after_import), style = MaterialTheme.typography.bodyMedium)
                     }
                     Button(
                         onClick = viewModel::confirm,
@@ -381,34 +379,34 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                 }
 
                 is ImportState.Extracting -> {
-                    Text("Extracting…", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.import_extracting), style = MaterialTheme.typography.titleMedium)
                     if (current.totalEntries > 0) {
                         LinearProgressIndicator(
                             progress = { current.doneEntries.toFloat() / current.totalEntries },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
-                            "${current.doneEntries} / ${current.totalEntries} files · ${formatBytes(current.bytesDone)} / ${formatBytes(current.bytesTotal)}",
+                            stringResource(R.string.import_extracting_progress, current.doneEntries, current.totalEntries, formatBytes(current.bytesDone), formatBytes(current.bytesTotal)),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     } else {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
-                    Button(onClick = viewModel::cancel) { Text("Cancel import") }
+                    Button(onClick = viewModel::cancel) { Text(stringResource(R.string.import_cancel_import)) }
                 }
 
                 ImportState.Registering -> {
-                    Text("Adding to library…", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.import_adding_to_library), style = MaterialTheme.typography.titleMedium)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
                 is ImportState.Done -> {
-                    Text("Added to your library.", style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.import_added_to_your_library), style = MaterialTheme.typography.headlineMedium)
                     Button(onClick = { navController.navigate("details/${current.gameId}") }) {
-                        Text("Open game page")
+                        Text(stringResource(R.string.import_open_game_page))
                     }
                     TextButton(onClick = { navController.popBackStack() }) {
-                        Text("Back to library")
+                        Text(stringResource(R.string.import_back_to_library))
                     }
                 }
 
@@ -425,25 +423,24 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                                     navController.navigate("details/$id")
                                 }
                             },
-                        ) { Text("Open existing game") }
+                        ) { Text(stringResource(R.string.import_open_existing_game)) }
                         TextButton(onClick = viewModel::registerAnyway) {
-                            Text("Register another entry anyway")
+                            Text(stringResource(R.string.import_register_another_entry_anyway))
                         }
                         if (current.problem.extractedFolder != null) {
                             TextButton(onClick = viewModel::discardExtracted) {
-                                Text("Discard the extracted copy")
+                                Text(stringResource(R.string.import_discard_the_extracted_copy))
                             }
                         }
                     }
-                    Button(onClick = viewModel::reset) { Text("Choose a different source") }
+                    Button(onClick = viewModel::reset) { Text(stringResource(R.string.import_choose_a_different_source)) }
                 }
 
                 ImportState.Cancelled -> {
-                    Text(
-                        "Import cancelled. Nothing was added to your library.",
+                    Text(stringResource(R.string.import_import_cancelled_nothing_was_added_to_your_library),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Button(onClick = viewModel::reset) { Text("Try again") }
+                    Button(onClick = viewModel::reset) { Text(stringResource(R.string.import_try_again)) }
                 }
             }
         }

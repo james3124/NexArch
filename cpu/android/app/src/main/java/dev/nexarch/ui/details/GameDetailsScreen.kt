@@ -1,5 +1,8 @@
 package dev.nexarch.ui.details
 
+import dev.nexarch.R
+import androidx.compose.ui.res.stringResource
+
 import dev.nexarch.ui.components.BackButton
 
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -114,8 +117,7 @@ fun GameDetailsScreen(
     ) { padding ->
         val current = game
         if (current == null) {
-            Text(
-                text = "Loading…",
+            Text(stringResource(R.string.details_loading),
                 modifier = Modifier
                     .padding(padding)
                     .padding(Dimens.screenPadding),
@@ -154,8 +156,7 @@ fun GameDetailsScreen(
             }
             Text(current.title, style = MaterialTheme.typography.headlineMedium)
             if (current.state == GameState.MISSING) {
-                Text(
-                    text = "The game folder can't be found.",
+                Text(stringResource(R.string.details_the_game_folder_can_t_be_found),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -166,16 +167,15 @@ fun GameDetailsScreen(
                         )
                     },
                 ) {
-                    Text("Re-link folder")
+                    Text(stringResource(R.string.details_re_link_folder))
                 }
             } else if (current.state == GameState.BROKEN) {
-                Text(
-                    text = "Executable missing inside the game folder.",
+                Text(stringResource(R.string.details_executable_missing_inside_the_game_folder),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
                 Button(onClick = { viewModel.chooseExecutable() }) {
-                    Text("Choose executable…")
+                    Text(stringResource(R.string.details_choose_executable))
                 }
             }
             MetadataRow("Folder", current.folderPath)
@@ -199,26 +199,26 @@ fun GameDetailsScreen(
                     enabled = current.state == GameState.READY ||
                         current.state == GameState.LINK_ONLY,
                 ) {
-                    Text("Play")
+                    Text(stringResource(R.string.play_title))
                 }
                 TextButton(onClick = { navController.navigate("profile/${current.id}") }) {
-                    Text("Edit profile")
+                    Text(stringResource(R.string.details_edit_profile))
                 }
                 TextButton(onClick = { navController.navigate("diagnostics?gameId=${current.id}") }) {
-                    Text("Diagnostics")
+                    Text(stringResource(R.string.details_diagnostics))
                 }
                 TextButton(
                     onClick = { openFolder(context, java.io.File(current.folderPath)) },
-                ) { Text("Open folder") }
+                ) { Text(stringResource(R.string.details_open_folder)) }
                 TextButton(
                     onClick = {
                         navController.navigate(
                             "browse?pick=true&action=relocate&target=${current.id}",
                         )
                     },
-                ) { Text("Move game…") }
+                ) { Text(stringResource(R.string.details_move_game)) }
                 TextButton(onClick = { confirmRemove = true }) {
-                    Text("Remove from library")
+                    Text(stringResource(R.string.details_remove_from_library))
                 }
             }
         }
@@ -228,9 +228,9 @@ fun GameDetailsScreen(
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove this game?") },
+            title = { Text(stringResource(R.string.details_remove_this_game)) },
             text = {
-                Text("Remove only the library entry (files stay on disk), or remove the entry and delete the game folder from this device?")
+                Text(stringResource(R.string.details_remove_only_the_library_entry_files_stay_on_disk_or_remo))
             },
             confirmButton = {
                 Row {
@@ -239,17 +239,17 @@ fun GameDetailsScreen(
                             confirmRemove = false
                             viewModel.remove(gameId) { navController.popBackStack() }
                         },
-                    ) { Text("Remove entry only") }
+                    ) { Text(stringResource(R.string.details_remove_entry_only)) }
                     TextButton(
                         onClick = {
                             confirmRemove = false
                             confirmDeleteFiles = true
                         },
-                    ) { Text("Remove entry and delete files") }
+                    ) { Text(stringResource(R.string.details_remove_entry_and_delete_files)) }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmRemove = false }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
     }
@@ -266,9 +266,9 @@ fun GameDetailsScreen(
     if (confirmDeleteFiles) {
         AlertDialog(
             onDismissRequest = { confirmDeleteFiles = false },
-            title = { Text("Delete game files permanently?") },
+            title = { Text(stringResource(R.string.details_delete_game_files_permanently)) },
             text = {
-                Text("This permanently deletes the game folder from this device. This cannot be undone.")
+                Text(stringResource(R.string.details_this_permanently_deletes_the_game_folder_from_this_devic))
             },
             confirmButton = {
                 TextButton(
@@ -276,10 +276,10 @@ fun GameDetailsScreen(
                         confirmDeleteFiles = false
                         viewModel.deleteGameFiles { navController.popBackStack() }
                     },
-                ) { Text("Delete permanently") }
+                ) { Text(stringResource(R.string.details_delete_permanently)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeleteFiles = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmDeleteFiles = false }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
     }
@@ -288,7 +288,7 @@ fun GameDetailsScreen(
     when (val reloc = relocateState) {
         is RelocateUiState.Running -> AlertDialog(
             onDismissRequest = { viewModel.cancelRelocate() },
-            title = { Text("Moving game…") },
+            title = { Text(stringResource(R.string.details_moving_game)) },
             text = {
                 Column {
                     androidx.compose.material3.LinearProgressIndicator(
@@ -301,35 +301,35 @@ fun GameDetailsScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text("${formatBytes(reloc.bytesDone)} / ${formatBytes(reloc.bytesTotal)}")
+                    Text(stringResource(R.string.details_relink_progress, formatBytes(reloc.bytesDone), formatBytes(reloc.bytesTotal)))
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { viewModel.cancelRelocate() }) { Text("Cancel") }
+                TextButton(onClick = { viewModel.cancelRelocate() }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
         is RelocateUiState.Failed -> AlertDialog(
             onDismissRequest = { viewModel.keepBothFolders() },
-            title = { Text("Move failed") },
+            title = { Text(stringResource(R.string.details_move_failed)) },
             text = { Text(reloc.message) },
             confirmButton = {
-                TextButton(onClick = { viewModel.keepBothFolders() }) { Text("OK") }
+                TextButton(onClick = { viewModel.keepBothFolders() }) { Text(stringResource(R.string.details_ok)) }
             },
         )
         is RelocateUiState.AwaitingDeleteConfirm -> AlertDialog(
             onDismissRequest = { viewModel.keepBothFolders() },
-            title = { Text("Move complete") },
+            title = { Text(stringResource(R.string.details_move_complete)) },
             text = {
-                Text("The game now lives in the new folder. Delete the original folder to free the space?")
+                Text(stringResource(R.string.details_the_game_now_lives_in_the_new_folder_delete_the_original))
             },
             confirmButton = {
                 TextButton(onClick = { viewModel.deleteOriginalFolder() }) {
-                    Text("Delete original")
+                    Text(stringResource(R.string.details_delete_original))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.keepBothFolders() }) { Text("Keep both") }
+                TextButton(onClick = { viewModel.keepBothFolders() }) { Text(stringResource(R.string.details_keep_both)) }
             },
         )
         RelocateUiState.Idle -> Unit
@@ -341,50 +341,52 @@ fun GameDetailsScreen(
     when (val relink = relinkState) {
         is RelinkUiState.AwaitingMatch -> AlertDialog(
             onDismissRequest = { viewModel.cancelRelink() },
-            title = { Text("Found your game") },
+            title = { Text(stringResource(R.string.details_found_your_game)) },
             text = {
-                Text("The executable in ${relink.folder.name} matches this library entry. Re-link it there?")
+                Text(stringResource(R.string.details_relink_match_body, relink.folder.name))
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.confirmRelink() }) { Text("Re-link") }
+                TextButton(onClick = { viewModel.confirmRelink() }) { Text(stringResource(R.string.details_re_link)) }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.cancelRelink() }) { Text("Cancel") }
+                TextButton(onClick = { viewModel.cancelRelink() }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
         is RelinkUiState.AwaitingMismatch -> AlertDialog(
             onDismissRequest = { viewModel.cancelRelink() },
-            title = { Text("Different executable") },
+            title = { Text(stringResource(R.string.details_different_executable)) },
             text = {
                 Text(
-                    "That folder's executable (${relink.exeRelPath}) is not the " +
-                        "recorded game (${relink.storedExeRelPath}). Link it anyway? " +
-                        "Your profile and cover carry over.",
+                    stringResource(
+                        R.string.details_relink_mismatch_body,
+                        relink.exeRelPath,
+                        relink.storedExeRelPath,
+                    ),
                 )
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.confirmRelink() }) { Text("Link anyway") }
+                TextButton(onClick = { viewModel.confirmRelink() }) { Text(stringResource(R.string.details_link_anyway)) }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.cancelRelink() }) { Text("Cancel") }
+                TextButton(onClick = { viewModel.cancelRelink() }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
         is RelinkUiState.NoExecutable -> AlertDialog(
             onDismissRequest = { viewModel.cancelRelink() },
-            title = { Text("No executable found") },
+            title = { Text(stringResource(R.string.details_no_executable_found)) },
             text = {
-                Text("No Windows executable was found in ${relink.folder.path}. Pick the folder that contains the game's .exe.")
+                Text(stringResource(R.string.details_no_executable_body, relink.folder.path))
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.cancelRelink() }) { Text("OK") }
+                TextButton(onClick = { viewModel.cancelRelink() }) { Text(stringResource(R.string.details_ok)) }
             },
         )
         is RelinkUiState.ChooseExe -> AlertDialog(
             onDismissRequest = { viewModel.cancelRelink() },
-            title = { Text("Choose executable") },
+            title = { Text(stringResource(R.string.details_choose_executable_2)) },
             text = {
                 if (relink.candidates.isEmpty()) {
-                    Text("No executables found in this folder.")
+                    Text(stringResource(R.string.details_no_executables_found_in_this_folder))
                 } else {
                     Column {
                         relink.candidates.forEach { candidate ->
@@ -404,7 +406,7 @@ fun GameDetailsScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { viewModel.cancelRelink() }) { Text("Cancel") }
+                TextButton(onClick = { viewModel.cancelRelink() }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
         RelinkUiState.Idle -> Unit

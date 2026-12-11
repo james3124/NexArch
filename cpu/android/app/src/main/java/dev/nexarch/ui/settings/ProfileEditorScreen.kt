@@ -1,5 +1,8 @@
 package dev.nexarch.ui.settings
 
+import dev.nexarch.R
+import androidx.compose.ui.res.stringResource
+
 import dev.nexarch.ui.components.BackButton
 
 import androidx.compose.foundation.layout.Box
@@ -153,8 +156,7 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
         },
     ) { padding ->
         if (!initialized) {
-            Text(
-                "Loading profile…",
+            Text(stringResource(R.string.profile_loading_profile),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier
                     .padding(padding)
@@ -234,7 +236,7 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                     onValueChange = { argsText = it },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
-                    label = { Text("One argument per line (%EXE% and %DIR% expand)") },
+                    label = { Text(stringResource(R.string.profile_one_argument_per_line_exe_and_dir_expand)) },
                 )
                 SectionTitle("Environment")
                 OutlinedTextField(
@@ -242,7 +244,7 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                     onValueChange = { envText = it },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
-                    label = { Text("KEY=value per line") },
+                    label = { Text(stringResource(R.string.profile_key_value_per_line)) },
                 )
             }
             Button(
@@ -283,13 +285,13 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                     .fillMaxWidth()
                     .padding(vertical = Dimens.spacingLg),
             ) {
-                Text("Save profile")
+                Text(stringResource(R.string.profile_save_profile))
             }
             TextButton(
                 onClick = { confirmReset = true },
                 modifier = Modifier.padding(bottom = Dimens.spacingLg),
             ) {
-                Text("Reset to defaults")
+                Text(stringResource(R.string.profile_reset_to_defaults))
             }
         }
         }
@@ -298,9 +300,9 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
     if (confirmReset) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
-            title = { Text("Reset profile?") },
+            title = { Text(stringResource(R.string.profile_reset_profile)) },
             text = {
-                Text("All tunables return to their engine/default values. This cannot be undone.")
+                Text(stringResource(R.string.profile_all_tunables_return_to_their_engine_default_values_this))
             },
             confirmButton = {
                 TextButton(
@@ -319,10 +321,10 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                             navController.popBackStack()
                         }
                     },
-                ) { Text("Reset") }
+                ) { Text(stringResource(R.string.profile_reset)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmReset = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmReset = false }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
     }

@@ -151,7 +151,7 @@ fun PlayScreen(
     val currentParams = params
     if (currentParams == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Loading game…", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.play_loading_game), style = MaterialTheme.typography.titleMedium)
         }
         return
     }
@@ -787,18 +787,18 @@ private fun PlaySession(
                             game?.title ?: "Game",
                             style = MaterialTheme.typography.titleMedium,
                         )
-                        Button(onClick = { menuOpen = false }) { Text("Resume") }
+                        Button(onClick = { menuOpen = false }) { Text(stringResource(R.string.play_resume)) }
                         TextButton(
                             onClick = {
                                 menuOpen = false
                                 nexView.restartSession()
                             },
-                        ) { Text("Restart session") }
+                        ) { Text(stringResource(R.string.play_restart_session)) }
                         TextButton(
                             onClick = { hudOn = !hudOn; lastInteractionAt = System.currentTimeMillis() },
-                        ) { Text("HUD: ${if (hudOn) "On" else "Off"}") }
+                        ) { Text(stringResource(R.string.play_hud_toggle, stringResource(if (hudOn) R.string.play_on else R.string.play_off))) }
                         Text(
-                            "Input mode: ${inputMode.name}",
+                            stringResource(R.string.play_input_mode_line, inputMode.name),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -825,7 +825,7 @@ private fun PlaySession(
                                 }
                                 keyboardShown = !keyboardShown
                             },
-                        ) { Text("Keyboard") }
+                        ) { Text(stringResource(R.string.play_keyboard)) }
                         TextButton(
                             onClick = {
                                 menuOpen = false
@@ -833,7 +833,7 @@ private fun PlaySession(
                                 editing = true
                                 nexView.onPaused()
                             },
-                        ) { Text("Edit touch controls") }
+                        ) { Text(stringResource(R.string.play_edit_touch_controls)) }
                         TextButton(
                             onClick = {
                                 menuOpen = false
@@ -844,7 +844,7 @@ private fun PlaySession(
                                     navController.navigate("diagnostics")
                                 }
                             },
-                        ) { Text("Diagnostics") }
+                        ) { Text(stringResource(R.string.details_diagnostics)) }
                         TextButton(
                             onClick = {
                                 if (exitArmed) {
@@ -874,7 +874,7 @@ private fun PlaySession(
                             contentDescription = "Pause menu",
                             modifier = Modifier.size(18.dp),
                         )
-                        Text(" Menu")
+                        Text(stringResource(R.string.play_menu))
                     }
                 }
                 if (hudOn) {
@@ -888,22 +888,21 @@ private fun PlaySession(
                             val sessionSeconds = telemetry.sessionMs / 1000
                             val mm = sessionSeconds / 60
                             val ss = sessionSeconds % 60
-                            Text("FPS $fps", style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.play_hud_fps, fps), style = MaterialTheme.typography.bodySmall)
                             Text(
-                                "Steps/s $stepsPerSecond · Profile ${preset.label}",
+                                stringResource(R.string.play_hud_steps_profile, stepsPerSecond, preset.label),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(stringResource(R.string.play_session_d_02d).format(mm, ss),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
-                                "Session %d:%02d".format(mm, ss),
+                                stringResource(if (telemetry.presented) R.string.play_hud_presented else R.string.play_hud_no_frame),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
-                                if (telemetry.presented) "● Presented" else "○ No frame yet",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Text(
-                                "Audio underruns ${audioStats.underruns}" +
-                                    if (audioMuted) " (muted)" else "",
+                                stringResource(R.string.play_audio_underruns, audioStats.underruns) +
+                                    if (audioMuted) stringResource(R.string.play_audio_muted_suffix) else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (audioStats.underruns > 0) {
                                     MaterialTheme.colorScheme.error
@@ -923,8 +922,7 @@ private fun PlaySession(
                     .padding(top = Dimens.spacingLg),
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
-                Text(
-                    "Paused",
+                Text(stringResource(R.string.play_paused),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(
                         horizontal = Dimens.screenPadding,
@@ -940,7 +938,7 @@ private fun PlaySession(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Text(
-                        "Starting ${game?.exeRelPath?.substringAfterLast('/') ?: "game"}…",
+                        stringResource(R.string.play_starting, game?.exeRelPath?.substringAfterLast('/') ?: "game"),
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(top = Dimens.spacingSm),
                     )
@@ -965,9 +963,14 @@ private fun PlaySession(
                         color = MaterialTheme.colorScheme.error,
                     )
                     Text(
-                        "Code $lastBridgeError · Steps ${telemetry.steps} · " +
-                            "Frames ${telemetry.framesPresented} · " +
-                            "${telemetry.sessionMs / 1000}s · API ${telemetry.apiCalls}",
+                        stringResource(
+                            R.string.play_verdict_evidence,
+                            lastBridgeError,
+                            telemetry.steps,
+                            telemetry.framesPresented,
+                            telemetry.sessionMs / 1000,
+                            telemetry.apiCalls,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -981,8 +984,8 @@ private fun PlaySession(
                                     navController.navigate("diagnostics")
                                 }
                             },
-                        ) { Text("View diagnostics") }
-                        TextButton(onClick = { errorText = null }) { Text("Dismiss") }
+                        ) { Text(stringResource(R.string.nav_view_diagnostics)) }
+                        TextButton(onClick = { errorText = null }) { Text(stringResource(R.string.nav_dismiss)) }
                     }
                 }
             }
@@ -1003,7 +1006,7 @@ private fun PlaySession(
                                 lastExitCode = -1
                                 nexView.restartSession()
                             },
-                        ) { Text("Play again") }
+                        ) { Text(stringResource(R.string.play_play_again)) }
                         if (ephemeral && game != null) {
                             // §9.2: an ephemeral run can be registered
                             // from the ended-session card.
@@ -1012,10 +1015,10 @@ private fun PlaySession(
                                     container.pendingImportFolder.value = game.folderPath
                                     navController.navigate("import")
                                 },
-                            ) { Text("Add to library") }
+                            ) { Text(stringResource(R.string.browse_add_to_library)) }
                         }
                         TextButton(onClick = { navController.popBackStack() }) {
-                            Text("Back")
+                            Text(stringResource(R.string.play_back))
                         }
                     }
                 }
@@ -1060,7 +1063,7 @@ private fun PlaySession(
                                 }
                             }
                         },
-                    ) { Text("Use this frame as cover") }
+                    ) { Text(stringResource(R.string.play_use_this_frame_as_cover)) }
                 }
                 Text(
                     text = stringResource(R.string.play_stub_note),
@@ -1088,13 +1091,13 @@ private fun PlaySession(
                     androidx.compose.material3.TextButton(
                         onClick = { menuOpen = true; lastInteractionAt = System.currentTimeMillis() },
                     ) {
-                        Text("Menu")
+                        Text(stringResource(R.string.play_menu_2))
                     }
                 }
                 androidx.compose.material3.TextButton(
                     onClick = { hudOn = !hudOn; lastInteractionAt = System.currentTimeMillis() },
                 ) {
-                    Text("HUD: ${if (hudOn) "On" else "Off"}")
+                    Text(stringResource(R.string.play_hud_toggle, stringResource(if (hudOn) R.string.play_on else R.string.play_off)))
                 }
                 Button(
                     onClick = {

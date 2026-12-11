@@ -1,5 +1,8 @@
 package dev.nexarch.ui.play
 
+import dev.nexarch.R
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -158,22 +161,22 @@ fun TouchControlsEditor(
                         controls = controls + TouchControl(
                             kind = TouchControlKind.STICK, x = 0.5f, y = 0.8f,
                         )
-                    }) { Text("+ Stick") }
+                    }) { Text(stringResource(R.string.play_stick)) }
                     Button(onClick = {
                         controls = controls + TouchControl(
                             kind = TouchControlKind.LEFT_CLICK, x = 0.8f, y = 0.8f,
                         )
-                    }) { Text("+ Left") }
+                    }) { Text(stringResource(R.string.play_left)) }
                     Button(onClick = {
                         controls = controls + TouchControl(
                             kind = TouchControlKind.RIGHT_CLICK, x = 0.8f, y = 0.6f,
                         )
-                    }) { Text("+ Right") }
+                    }) { Text(stringResource(R.string.play_right)) }
                     Button(onClick = {
                         controls = controls + TouchControl(
                             kind = TouchControlKind.KEY, x = 0.65f, y = 0.8f,
                         )
-                    }) { Text("+ Key") }
+                    }) { Text(stringResource(R.string.play_key)) }
                 }
                 if (selected != null) {
                     Row(
@@ -190,7 +193,7 @@ fun TouchControlsEditor(
                                     if (it.id == selected.id) it.copy(kind = next) else it
                                 }
                             },
-                        ) { Text("Kind: ${selected.kind.name}") }
+                        ) { Text(stringResource(R.string.play_kind_line, selected.kind.name)) }
                         if (selected.kind == TouchControlKind.KEY) {
                             // Key picker (§7.6): cycle PC scan codes.
                             val presetKeys = listOf(
@@ -214,7 +217,7 @@ fun TouchControlsEditor(
                                         it
                                     }
                                 }
-                            }) { Text("Key: ${currentKey.second}") }
+                            }) { Text(stringResource(R.string.play_key_line, currentKey.second)) }
                         }
                         var scaleValue by remember(selected.id) {
                             mutableFloatStateOf(selected.scale)
@@ -235,15 +238,15 @@ fun TouchControlsEditor(
                                 controls = controls.filter { it.id != selected.id }
                                 selectedId = null
                             },
-                        ) { Text("Delete") }
+                        ) { Text(stringResource(R.string.play_delete)) }
                     }
                 }
                 Row(
                     modifier = Modifier.padding(top = Dimens.spacingSm),
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacingSm),
                 ) {
-                    Button(onClick = { onSave(TouchLayout(controls)) }) { Text("Save layout") }
-                    TextButton(onClick = onClose) { Text("Cancel") }
+                    Button(onClick = { onSave(TouchLayout(controls)) }) { Text(stringResource(R.string.play_save_layout)) }
+                    TextButton(onClick = onClose) { Text(stringResource(R.string.browse_cancel)) }
                 }
             }
         }

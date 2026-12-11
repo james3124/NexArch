@@ -1,5 +1,8 @@
 package dev.nexarch.ui.diagnostics
 
+import dev.nexarch.R
+import androidx.compose.ui.res.stringResource
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
@@ -130,7 +133,7 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Diagnostics") },
+                title = { Text(stringResource(R.string.details_diagnostics)) },
                 navigationIcon = {
                     BackButton(onClick = onBack)
                 },
@@ -143,9 +146,9 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                                 .replace(Regex("[^A-Za-z0-9_-]"), "_")
                             saveDocLauncher.launch("$base-diagnostics-$stamp.zip")
                         },
-                    ) { Text("Save") }
-                    TextButton(onClick = { exportBundle() }) { Text("Export") }
-                    TextButton(onClick = { confirmClear = true }) { Text("Clear logs") }
+                    ) { Text(stringResource(R.string.diagnostics_save)) }
+                    TextButton(onClick = { exportBundle() }) { Text(stringResource(R.string.diagnostics_export)) }
+                    TextButton(onClick = { confirmClear = true }) { Text(stringResource(R.string.diagnostics_clear_logs)) }
                 },
             )
         },
@@ -171,7 +174,7 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                     Button(
                         onClick = { userPicked = true; selectedGameId = null },
                         enabled = selectedGameId != null,
-                    ) { Text("All games") }
+                    ) { Text(stringResource(R.string.diagnostics_all_games)) }
                     games.forEach { game ->
                         Button(
                             onClick = { userPicked = true; selectedGameId = game.id },
@@ -181,8 +184,7 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                 }
             }
             if (sessions.isEmpty()) {
-                Text(
-                    "No sessions yet — launch a game and its history will appear here.",
+                Text(stringResource(R.string.diagnostics_no_sessions_yet_launch_a_game_and_its_history_will_appea),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = Dimens.spacingLg),
@@ -259,10 +261,10 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                             reloadTick++
                         }
                     },
-                ) { Text("Clear logs") }
+                ) { Text(stringResource(R.string.diagnostics_clear_logs)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
     }
@@ -295,17 +297,16 @@ private fun SessionDetailDialog(
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(sessionSummary(session), style = MaterialTheme.typography.bodyMedium)
-                Text("Frames: ${session.framesPresented} · Steps: ${session.stepsExecuted} · API calls: ${session.apiCalls}")
-                Text("Exit code: ${session.exitCode ?: "—"}")
-                Text("Profile: ${session.profileSnapshot}")
+                Text(stringResource(R.string.diagnostics_frames_line, session.framesPresented, session.stepsExecuted, session.apiCalls))
+                Text(stringResource(R.string.diagnostics_exit_code, session.exitCode?.toString() ?: "—"))
+                Text(stringResource(R.string.diagnostics_profile_line, session.profileSnapshot))
                 session.failureCode?.let { code ->
                     Text(
-                        "Failure: ${failureText(code)}",
+                        stringResource(R.string.diagnostics_failure_line, failureText(code)),
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                Text(
-                    "Log (latest):",
+                Text(stringResource(R.string.diagnostics_log_latest),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(top = Dimens.spacingMd),
                 )
@@ -322,7 +323,7 @@ private fun SessionDetailDialog(
                                 hasEarlier = start > 0
                             }
                         },
-                    ) { Text("Load earlier log") }
+                    ) { Text(stringResource(R.string.diagnostics_load_earlier_log)) }
                 }
                 Text(
                     logText.ifEmpty { "(no log captured for this session)" },
@@ -331,7 +332,7 @@ private fun SessionDetailDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.diagnostics_close)) }
         },
     )
 }

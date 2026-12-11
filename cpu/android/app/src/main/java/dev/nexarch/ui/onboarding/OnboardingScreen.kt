@@ -166,8 +166,7 @@ fun OnboardingScreen(
                         modifier = Modifier.padding(top = Dimens.spacingSm),
                     )
                     if (granted) {
-                        Text(
-                            "Access granted",
+                        Text(stringResource(R.string.onboarding_access_granted),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(top = Dimens.spacingLg),
@@ -200,8 +199,7 @@ fun OnboardingScreen(
                         textAlign = TextAlign.Center,
                     )
                     if (downloadOffers.isNotEmpty()) {
-                        Text(
-                            "Found on this device:",
+                        Text(stringResource(R.string.onboarding_found_on_this_device),
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(top = Dimens.spacingLg),
                         )
@@ -210,7 +208,7 @@ fun OnboardingScreen(
                                 onClick = { finish(pickFolder = false, folderPath = folder.absolutePath) },
                                 modifier = Modifier.padding(top = Dimens.spacingSm),
                             ) {
-                                Text("Add ${folder.name}")
+                                Text(stringResource(R.string.onboarding_add_folder, folder.name))
                             }
                         }
                     }
@@ -224,7 +222,7 @@ fun OnboardingScreen(
                         onClick = { finish(pickFolder = false, browse = true) },
                         modifier = Modifier.padding(top = Dimens.spacingSm),
                     ) {
-                        Text("Browse files")
+                        Text(stringResource(R.string.onboarding_browse_files))
                     }
                     TextButton(
                         onClick = { finish(pickFolder = false) },

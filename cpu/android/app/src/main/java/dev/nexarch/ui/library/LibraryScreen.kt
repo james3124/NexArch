@@ -109,9 +109,9 @@ fun LibraryScreen(
     removeConfirmFor?.let { target ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { removeConfirmFor = null },
-            title = { Text("Remove “${target.title}” from your library?") },
+            title = { Text(stringResource(R.string.library_remove_title, target.title)) },
             text = {
-                Text("Only the library entry is removed. The game files and its .nexarch sidecar stay untouched.")
+                Text(stringResource(R.string.library_only_the_library_entry_is_removed_the_game_files_and_its))
             },
             confirmButton = {
                 TextButton(
@@ -119,10 +119,10 @@ fun LibraryScreen(
                         removeConfirmFor = null
                         viewModel.removeGame(target.id)
                     },
-                ) { Text("Remove entry only") }
+                ) { Text(stringResource(R.string.details_remove_entry_only)) }
             },
             dismissButton = {
-                TextButton(onClick = { removeConfirmFor = null }) { Text("Cancel") }
+                TextButton(onClick = { removeConfirmFor = null }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
     }
@@ -161,10 +161,10 @@ fun LibraryScreen(
                         }
                     }
                     TextButton(onClick = { navController.navigate("diagnostics") }) {
-                        Text("Diagnostics")
+                        Text(stringResource(R.string.details_diagnostics))
                     }
                     TextButton(onClick = { navController.navigate("browse?pick=false") }) {
-                        Text("Browse")
+                        Text(stringResource(R.string.library_browse))
                     }
                     TextButton(onClick = { navController.navigate("settings") }) {
                         Text(stringResource(R.string.settings_title))
@@ -190,26 +190,26 @@ fun LibraryScreen(
                         NavigationRailItem(
                             selected = true,
                             onClick = {},
-                            icon = { Text("▦") },
-                            label = { Text("Library") },
+                            icon = { Text(stringResource(R.string.library_empty_text)) },
+                            label = { Text(stringResource(R.string.library_library)) },
                         )
                         NavigationRailItem(
                             selected = false,
                             onClick = { navController.navigate("diagnostics") },
-                            icon = { Text("◉") },
-                            label = { Text("Diagnostics") },
+                            icon = { Text(stringResource(R.string.library_empty_text_2)) },
+                            label = { Text(stringResource(R.string.details_diagnostics)) },
                         )
                         NavigationRailItem(
                             selected = false,
                             onClick = { navController.navigate("browse?pick=false") },
-                            icon = { Text("▤") },
-                            label = { Text("Browse") },
+                            icon = { Text(stringResource(R.string.library_empty_text_3)) },
+                            label = { Text(stringResource(R.string.library_browse)) },
                         )
                         NavigationRailItem(
                             selected = false,
                             onClick = { navController.navigate("settings") },
-                            icon = { Text("⚙") },
-                            label = { Text("Settings") },
+                            icon = { Text(stringResource(R.string.library_empty_text_4)) },
+                            label = { Text(stringResource(R.string.settings_title)) },
                         )
                     }
                 }
@@ -227,12 +227,12 @@ fun LibraryScreen(
                         OutlinedTextField(
                             value = query,
                             onValueChange = viewModel::updateQuery,
-                            placeholder = { Text("Search games") },
+                            placeholder = { Text(stringResource(R.string.library_search_games)) },
                             singleLine = true,
                             trailingIcon = {
                                 if (query.isNotEmpty()) {
                                     TextButton(onClick = { viewModel.updateQuery("") }) {
-                                        Text("×")
+                                        Text(stringResource(R.string.library_empty_text_5))
                                     }
                                 }
                             },
@@ -245,14 +245,13 @@ fun LibraryScreen(
                                 modifier = Modifier.padding(horizontal = padH),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    "Limited storage access — some folders may be unavailable.",
+                                Text(stringResource(R.string.browse_limited_storage_access_some_folders_may_be_unavailable),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(onClick = { navController.navigate("settings") }) {
-                                    Text("Settings")
+                                    Text(stringResource(R.string.settings_title))
                                 }
                             }
                         }
@@ -282,7 +281,7 @@ fun LibraryScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Text(
-                                        "No matches for “$debouncedQuery”",
+                                        stringResource(R.string.library_no_matches, debouncedQuery),
                                         style = MaterialTheme.typography.titleMedium,
                                         textAlign = TextAlign.Center,
                                     )
@@ -290,7 +289,7 @@ fun LibraryScreen(
                                         onClick = { viewModel.updateQuery("") },
                                         modifier = Modifier.padding(top = Dimens.spacingMd),
                                     ) {
-                                        Text("Clear search")
+                                        Text(stringResource(R.string.library_clear_search))
                                     }
                                 }
                             }
@@ -362,7 +361,7 @@ fun LibraryScreen(
                                                     onDismissRequest = { menuForGame = null },
                                                 ) {
                                                     DropdownMenuItem(
-                                                        text = { Text("Play") },
+                                                        text = { Text(stringResource(R.string.play_title)) },
                                                         onClick = {
                                                             menuForGame = null
                                                             navController.navigate(
@@ -371,7 +370,7 @@ fun LibraryScreen(
                                                         },
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Details") },
+                                                        text = { Text(stringResource(R.string.library_details)) },
                                                         onClick = {
                                                             menuForGame = null
                                                             navController.navigate(
@@ -380,7 +379,7 @@ fun LibraryScreen(
                                                         },
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Edit profile") },
+                                                        text = { Text(stringResource(R.string.details_edit_profile)) },
                                                         onClick = {
                                                             menuForGame = null
                                                             navController.navigate(
@@ -389,7 +388,7 @@ fun LibraryScreen(
                                                         },
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Diagnostics") },
+                                                        text = { Text(stringResource(R.string.details_diagnostics)) },
                                                         onClick = {
                                                             menuForGame = null
                                                             navController.navigate(
@@ -398,7 +397,7 @@ fun LibraryScreen(
                                                         },
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Remove from library…") },
+                                                        text = { Text(stringResource(R.string.library_remove_from_library)) },
                                                         onClick = {
                                                             menuForGame = null
                                                             removeConfirmFor = game
@@ -488,13 +487,12 @@ private fun GameCard(
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Text(
-                text = "${game.engineKind.label} · ${formatBytes(game.sizeBytes)}",
+                text = stringResource(R.string.library_card_meta, game.engineKind.label, formatBytes(game.sizeBytes)),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             game.lastPlayedAt?.let { lastPlayed ->
-                Text(
-                    text = "Last played " + java.text.SimpleDateFormat(
+                Text(stringResource(R.string.library_last_played) + java.text.SimpleDateFormat(
                         "MMM d",
                         java.util.Locale.US,
                     ).format(java.util.Date(lastPlayed)),

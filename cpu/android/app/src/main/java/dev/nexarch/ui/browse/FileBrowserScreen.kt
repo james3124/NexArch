@@ -1,5 +1,8 @@
 package dev.nexarch.ui.browse
 
+import dev.nexarch.R
+import androidx.compose.ui.res.stringResource
+
 import android.os.Environment
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -130,7 +133,7 @@ fun FileBrowserScreen(
                     }
                     if (!pick && hasAccess) {
                         TextButton(onClick = { showNewFolder = true; newFolderName = "" }) {
-                            Text("New folder")
+                            Text(stringResource(R.string.browse_new_folder))
                         }
                     }
                 },
@@ -152,7 +155,7 @@ fun FileBrowserScreen(
                         onClick = { onPicked(viewModel.currentDir) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Use this folder")
+                        Text(stringResource(R.string.browse_use_this_folder))
                     }
                 }
             }
@@ -170,13 +173,12 @@ fun FileBrowserScreen(
                         .padding(horizontal = Dimens.screenPadding, vertical = Dimens.spacingSm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "Limited storage access — some folders may be unavailable.",
+                    Text(stringResource(R.string.browse_limited_storage_access_some_folders_may_be_unavailable),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { onOpenSettings?.invoke() }) { Text("Settings") }
+                    TextButton(onClick = { onOpenSettings?.invoke() }) { Text(stringResource(R.string.settings_title)) }
                 }
             }
             Row(
@@ -188,10 +190,10 @@ fun FileBrowserScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = { viewModel.open(Environment.getExternalStorageDirectory()) }) {
-                    Text("Internal")
+                    Text(stringResource(R.string.browse_internal))
                 }
                 TextButton(onClick = { viewModel.open(Paths.defaultBrowseRoot()) }) {
-                    Text("Downloads")
+                    Text(stringResource(R.string.browse_downloads))
                 }
                 volumes.forEach { volume ->
                     TextButton(onClick = { viewModel.open(volume) }) {
@@ -205,8 +207,7 @@ fun FileBrowserScreen(
                 }
             }
             if (liveRecents.isNotEmpty() && !pick) {
-                Text(
-                    "Recent executables",
+                Text(stringResource(R.string.browse_recent_executables),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(
@@ -255,7 +256,7 @@ fun FileBrowserScreen(
                     cursor = cursor.parentFile
                 }
                 segments.asReversed().forEachIndexed { index, segment ->
-                    if (index > 0) Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (index > 0) Text(stringResource(R.string.browse_empty_text), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = { viewModel.open(segment) }) {
                         Text(segment.name.ifBlank { segment.path })
                     }
@@ -264,7 +265,7 @@ fun FileBrowserScreen(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search this folder") },
+                placeholder = { Text(stringResource(R.string.browse_search_this_folder)) },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -279,8 +280,7 @@ fun FileBrowserScreen(
                 )
             }
             if (viewModel.truncated) {
-                Text(
-                    "Folder too large to list fully — showing the first entries. Use search.",
+                Text(stringResource(R.string.browse_folder_too_large_to_list_fully_showing_the_first_entries),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = Dimens.screenPadding),
@@ -328,12 +328,12 @@ fun FileBrowserScreen(
     if (showNewFolder) {
         AlertDialog(
             onDismissRequest = { showNewFolder = false },
-            title = { Text("New folder") },
+            title = { Text(stringResource(R.string.browse_new_folder)) },
             text = {
                 OutlinedTextField(
                     value = newFolderName,
                     onValueChange = { newFolderName = it },
-                    label = { Text("Folder name") },
+                    label = { Text(stringResource(R.string.browse_folder_name)) },
                     singleLine = true,
                 )
             },
@@ -343,10 +343,10 @@ fun FileBrowserScreen(
                         viewModel.createFolder(newFolderName)
                         showNewFolder = false
                     },
-                ) { Text("Create") }
+                ) { Text(stringResource(R.string.browse_create)) }
             },
             dismissButton = {
-                TextButton(onClick = { showNewFolder = false }) { Text("Cancel") }
+                TextButton(onClick = { showNewFolder = false }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
     }
@@ -362,14 +362,14 @@ fun FileBrowserScreen(
                 Column {
                     val info = peInfo
                     if (info == null) {
-                        Text("Not a readable Windows executable, or details are still loading.")
+                        Text(stringResource(R.string.browse_not_a_readable_windows_executable_or_details_are_still_l))
                     } else {
-                        Text("Architecture: ${info.machine.name}")
-                        Text("Type: ${if (info.isDll) "DLL" else "Executable"}")
-                        Text("Subsystem: ${info.subsystem}")
-                        Text("Exports: ${if (info.hasExports) "yes" else "no"}")
-                        info.productName?.let { Text("Product: $it") }
-                        info.fileDescription?.let { Text("Description: $it") }
+                        Text(stringResource(R.string.browse_arch, info.machine.name))
+                        Text(stringResource(if (info.isDll) R.string.browse_type_dll else R.string.browse_type_exe))
+                        Text(stringResource(R.string.browse_subsystem, info.subsystem))
+                        Text(stringResource(R.string.browse_exports, stringResource(if (info.hasExports) R.string.browse_yes else R.string.browse_no)))
+                        info.productName?.let { Text(stringResource(R.string.browse_product, it)) }
+                        info.fileDescription?.let { Text(stringResource(R.string.browse_description, it)) }
                     }
                 }
             },
@@ -381,18 +381,18 @@ fun FileBrowserScreen(
                             selectedExe = null
                             onRunExe?.invoke(file)
                         },
-                    ) { Text("Run now") }
+                    ) { Text(stringResource(R.string.browse_run_now)) }
                     TextButton(
                         onClick = {
                             val parent = exe.parentFile
                             selectedExe = null
                             if (parent != null) onAddToLibrary?.invoke(parent)
                         },
-                    ) { Text("Add to library") }
+                    ) { Text(stringResource(R.string.browse_add_to_library)) }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { selectedExe = null }) { Text("Cancel") }
+                TextButton(onClick = { selectedExe = null }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
     }

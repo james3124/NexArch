@@ -1,5 +1,8 @@
 package dev.nexarch.ui.settings
 
+import dev.nexarch.R
+import androidx.compose.ui.res.stringResource
+
 import dev.nexarch.ui.components.BackButton
 import androidx.navigation.NavController
 
@@ -111,18 +114,18 @@ fun SettingsScreen(
     if (resetGroup != null) {
         AlertDialog(
             onDismissRequest = { resetGroup = null },
-            title = { Text("Reset ${resetGroup} settings?") },
-            text = { Text("This group returns to its defaults. Other groups are not affected.") },
+            title = { Text(stringResource(R.string.settings_reset_title, resetGroup!!)) },
+            text = { Text(stringResource(R.string.settings_this_group_returns_to_its_defaults_other_groups_are_not)) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         runReset(resetGroup!!)
                         resetGroup = null
                     },
-                ) { Text("Reset") }
+                ) { Text(stringResource(R.string.profile_reset)) }
             },
             dismissButton = {
-                TextButton(onClick = { resetGroup = null }) { Text("Cancel") }
+                TextButton(onClick = { resetGroup = null }) { Text(stringResource(R.string.browse_cancel)) }
             },
         )
     }
@@ -169,7 +172,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text(stringResource(R.string.settings_title)) },
                 navigationIcon = {
                     BackButton(onClick = onBack)
                 },
@@ -196,7 +199,7 @@ fun SettingsScreen(
             )
             Row(modifier = Modifier.padding(vertical = Dimens.spacingSm)) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Storage access", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.onboarding_storage_title), style = MaterialTheme.typography.bodyMedium)
                     Text(
                         if (storageGranted) "Granted — games play in place anywhere."
                         else "Not granted — picking folders still works; grant for full access.",
@@ -205,7 +208,7 @@ fun SettingsScreen(
                     )
                 }
                 if (!storageGranted) {
-                    Button(onClick = { openStorageSettings() }) { Text("Grant") }
+                    Button(onClick = { openStorageSettings() }) { Text(stringResource(R.string.settings_grant)) }
                 }
             }
             libraryRoots.forEach { root ->
@@ -218,13 +221,13 @@ fun SettingsScreen(
                     )
                     TextButton(
                         onClick = { scope.launch { settingsRepository.removeLibraryRoot(root) } },
-                    ) { Text("Remove") }
+                    ) { Text(stringResource(R.string.settings_remove)) }
                 }
             }
             TextButton(
                 onClick = { navController.navigate("browse?pick=true&action=libraryroot") },
-            ) { Text("Add library folder…") }
-            TextButton(onClick = { resetGroup = "library" }) { Text("Reset library group") }
+            ) { Text(stringResource(R.string.settings_add_library_folder)) }
+            TextButton(onClick = { resetGroup = "library" }) { Text(stringResource(R.string.settings_reset_library_group)) }
 
             SectionTitle("Play")
             ChoiceRow(
@@ -257,7 +260,7 @@ fun SettingsScreen(
                 checked = settings.keepScreenOn,
                 onCheckedChange = { v -> viewModel.update { it.copy(keepScreenOn = v) } },
             )
-            TextButton(onClick = { resetGroup = "play" }) { Text("Reset play group") }
+            TextButton(onClick = { resetGroup = "play" }) { Text(stringResource(R.string.settings_reset_play_group)) }
 
             SectionTitle("Input")
             ChoiceRow(
@@ -273,7 +276,7 @@ fun SettingsScreen(
                 checked = settings.gamepadEnabled,
                 onCheckedChange = { v -> viewModel.update { it.copy(gamepadEnabled = v) } },
             )
-            TextButton(onClick = { resetGroup = "input" }) { Text("Reset input group") }
+            TextButton(onClick = { resetGroup = "input" }) { Text(stringResource(R.string.settings_reset_input_group)) }
 
             SectionTitle("Audio")
             SwitchRow(
@@ -295,7 +298,7 @@ fun SettingsScreen(
                     viewModel.update { it.copy(audioLatencyClass = LatencyClass.entries[index]) }
                 },
             )
-            TextButton(onClick = { resetGroup = "audio" }) { Text("Reset audio group") }
+            TextButton(onClick = { resetGroup = "audio" }) { Text(stringResource(R.string.settings_reset_audio_group)) }
 
             SectionTitle("Diagnostics")
             SwitchRow(
@@ -340,7 +343,7 @@ fun SettingsScreen(
                 checked = settings.autoCoverFromFirstFrame,
                 onCheckedChange = { v -> viewModel.update { it.copy(autoCoverFromFirstFrame = v) } },
             )
-            TextButton(onClick = { resetGroup = "diagnostics" }) { Text("Reset diagnostics group") }
+            TextButton(onClick = { resetGroup = "diagnostics" }) { Text(stringResource(R.string.settings_reset_diagnostics_group)) }
 
             SectionTitle("Advanced")
             EnvEditor(
@@ -361,11 +364,7 @@ fun SettingsScreen(
                 }
             }
             Text(
-                "NexArch Shell $aboutVersion\n" +
-                    "Engine: $engineVersion (NexArch compatibility layer — CPU core, Win32 surface, D3D11/D3D12, audio, input).\n" +
-                    "Games are played in place from their own folders. No network use, no accounts.\n\n" +
-                    "Licences: AndroidX, Material 3, Room, DataStore, Kotlin coroutines and JUnit are distributed under the Apache License 2.0. " +
-                    "The NexArch engine is distributed under the project's own licence terms (see the repository).",
+                stringResource(R.string.settings_about_body, aboutVersion, engineVersion),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = Dimens.spacingLg),
@@ -381,8 +380,7 @@ private fun EnvEditor(initial: Map<String, String>, onSave: (Map<String, String>
         mutableStateOf(initial.entries.joinToString("\n") { "${it.key}=${it.value}" })
     }
     Column {
-        Text(
-            "Environment overrides (one KEY=value per line, applied to new sessions):",
+        Text(stringResource(R.string.settings_environment_overrides_one_key_value_per_line_applied_to),
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedTextField(
@@ -411,7 +409,7 @@ private fun EnvEditor(initial: Map<String, String>, onSave: (Map<String, String>
                 )
             },
         ) {
-            Text("Save environment")
+            Text(stringResource(R.string.settings_save_environment))
         }
     }
 }

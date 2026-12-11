@@ -134,9 +134,9 @@ fun NexNavHost() {
                 showCrash = false
                 container.previousRunCrashed.value = false
             },
-            title = { Text("Welcome back") },
+            title = { Text(stringResource(R.string.nav_welcome_back)) },
             text = {
-                Text("NexArch closed unexpectedly last time. Your library and games are fine — diagnostics has the details.")
+                Text(stringResource(R.string.nav_nexarch_closed_unexpectedly_last_time_your_library_and_g))
             },
             confirmButton = {
                 TextButton(
@@ -145,7 +145,7 @@ fun NexNavHost() {
                         container.previousRunCrashed.value = false
                         navController.navigate("diagnostics")
                     },
-                ) { Text("View diagnostics") }
+                ) { Text(stringResource(R.string.nav_view_diagnostics)) }
             },
             dismissButton = {
                 TextButton(
@@ -153,7 +153,7 @@ fun NexNavHost() {
                         showCrash = false
                         container.previousRunCrashed.value = false
                     },
-                ) { Text("Dismiss") }
+                ) { Text(stringResource(R.string.nav_dismiss)) }
             },
         )
     }

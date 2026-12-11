@@ -183,3 +183,4 @@ average fps from the HUD over the 60 s Medium-profile play check.
 | | | | | | | | | |
 | | | | | | | | | |
 | | | | | | | | | |
+| 2026-12-11 | arm64 host device (container, `ro.product.cpu.abi=arm64-v8a`) | Android 13 (API 33) | CI artifact `nexarch-apks-9bdf814` (`9bdf814`) | — | — | — | §5 attempted, §1 not run | **Blocked by sandbox, not by the app:** no adb endpoint from the container (`adb devices` empty), and in-container `pm install` is denied — `system_server` cannot read the APK from container paths (SELinux categories), `/data/local/tmp` is not writable to the container uid, and `pm install-create` fails with `INTERACT_ACROSS_USERS_FULL` (`u0a411`). Reference games are also not present on this host. §1 + §5 need a host-side `adb install` (or manual install) on an arm64 device — see runbook §5 commands. CI side is green (run `48898311249`): compile, 80 JVM tests, R8, zipalign. |
