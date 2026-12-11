@@ -10,7 +10,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [GameEntity::class, PlaySessionEntity::class],
     version = 3,
-    exportSchema = true,
+    // exportSchema stays false: Room 2.7.2's KSP2 processor reads an
+    // (empty) schema bundle at Database.exportSchema and dies with
+    // JsonDecodingException/EOF in CI (verified on 778be71 + BOM fix).
+    // Migrations are manual (below) and no schema JSONs are committed;
+    // re-enable once a generated 3.json can be committed from a green
+    // build. See docs/kotlin_shell_plan.md §10.5.
+    exportSchema = false,
 )
 abstract class NexDatabase : RoomDatabase() {
     abstract fun gameDao(): GameDao

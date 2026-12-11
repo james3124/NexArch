@@ -144,6 +144,5 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }
 
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
-}
+// room.schemaLocation intentionally unset while exportSchema=false
+// (see NexDatabase); re-add together when schema JSONs are committed.
