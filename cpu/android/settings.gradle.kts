@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "cpu-gfx"
+rootProject.name = "NexArch"
 include(":app")

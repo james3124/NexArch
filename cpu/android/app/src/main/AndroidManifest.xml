@@ -12,7 +12,7 @@
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
 
         <activity
-            android:name="dev.nexarch.NexActivity"
+            android:name="dev.nexarch.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
             android:screenOrientation="sensorLandscape">

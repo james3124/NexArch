@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">NexArch</string>
+    <string name="app_name">NexArch Shell</string>
+    <string name="library_title">NexArch Shell</string>
+    <string name="library_empty_title">No games yet</string>
+    <string name="library_empty_body">Games stay where they are on your device — NexArch plays them from their own folders.</string>
+    <string name="add_game">Add game</string>
+    <string name="play_title">Play</string>
+    <string name="launch">Launch</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_stub">Settings arrive with the next milestone. The engine runs with the built-in profiles for now.</string>
+    <string name="play_stub_note">Game library arrives with the next milestone. Launch starts the bridge session with the selected profile, exactly as before.</string>
+    <string name="profile_low">Low</string>
+    <string name="profile_medium">Medium</string>
+    <string name="profile_high">High</string>
 </resources>

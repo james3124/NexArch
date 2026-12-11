@@ -1,14 +1,15 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
-    namespace = "dev.cpugfx"
+    namespace = "dev.nexarch"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.cpugfx"
+        applicationId = "dev.nexarch"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -22,6 +23,8 @@ android {
 
     buildTypes {
         release {
+            // Minification is enabled in M6 (plan §18.4) once the
+            // JNI keep rules land; until then ship unminified.
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -39,7 +42,17 @@ android {
         jvmTarget = "17"
     }
 
+    buildFeatures {
+        compose = true
+    }
+
     sourceSets["main"].jniLibs.srcDirs("src/main/jniLibs")
+    packaging {
+        jniLibs {
+            // Load .so directly from the APK (fast install, 16 KB-page safe).
+            useLegacyPackaging = false
+        }
+    }
 }
 
 // Build the Rust cdylib with cargo-ndk and drop it where AGP looks for JNI
@@ -48,14 +61,29 @@ if (!project.hasProperty("skipCargo")) {
     val repoRoot = rootProject.projectDir.parentFile
     val cargoNdk = tasks.register<Exec>("cargoNdk") {
         group = "build"
-        description = "Builds gfx-android for arm64-v8a with cargo-ndk"
+        description = "Builds nexarch-android-bridge for arm64-v8a with cargo-ndk"
         workingDir = repoRoot
+        // 16 KB page-size alignment for newer devices (plan §18.4).
+        environment("RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384")
         commandLine(
             "cargo", "ndk",
             "-t", "arm64-v8a",
             "-o", "android/app/src/main/jniLibs",
-            "build", "--release", "-p", "nexarch-android-bridge", "-p", "gfx-android",
+            "build", "--release", "-p", "nexarch-android-bridge",
         )
     }
     tasks.named("preBuild") { dependsOn(cargoNdk) }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.navigation.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.kotlinx.coroutines.android)
+    debugImplementation(libs.androidx.compose.ui.tooling)
 }
