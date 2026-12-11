@@ -137,6 +137,10 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.ext.junit)
+    // The BOM platform on implementation does not constrain the
+    // androidTest configuration; without this ui-test-junit4
+    // resolves with an empty version.
+    androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }
 
