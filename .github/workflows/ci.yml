@@ -101,10 +101,25 @@ jobs:
           "$G" --no-daemon -PskipCargo testDebugUnitTest assembleDebug assembleRelease assembleDebugAndroidTest
         working-directory: cpu/android
 
+      - name: verify apk zip alignment
+        run: |
+          ZA=$(ls "$ANDROID_HOME"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
+          if [ -n "$ZA" ]; then
+            for apk in $(find android/app/build/outputs/apk -name "*.apk"); do
+              "$ZA" -c -v 4 "$apk" >/dev/null || { echo "unaligned: $apk"; exit 1; }
+            done
+            echo "zipalign OK"
+          else
+            echo "zipalign not available; readelf gate above covers LOAD alignment"
+          fi
+
+      - name: short sha
+        run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
       - name: upload apks
         uses: actions/upload-artifact@v4
         with:
-          name: nexarch-apks-${{ github.sha }}
+          name: nexarch-apks-${{ env.SHORT_SHA }}
           path: |
             cpu/android/app/build/outputs/apk/debug/*.apk
             cpu/android/app/build/outputs/apk/release/*.apk

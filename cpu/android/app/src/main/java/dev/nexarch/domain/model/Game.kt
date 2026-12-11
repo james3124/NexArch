@@ -40,6 +40,9 @@ data class Game(
     val treeUri: String? = null,
     val exeSha256: String = "",
     val sizeBytes: Long = 0,
+    /** When [sizeBytes] was measured (0 = unknown); stale >7 days
+     *  sizes are re-measured in the background (§8.8). */
+    val sizeMeasuredAt: Long = 0,
     val presetName: String = "Medium",
     val state: GameState = GameState.READY,
     val createdAt: Long = 0,

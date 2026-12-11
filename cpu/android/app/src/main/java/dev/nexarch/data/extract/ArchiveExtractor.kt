@@ -24,6 +24,7 @@ class ArchiveExtractor {
         zip: File,
         destDir: File,
         cancelled: AtomicBoolean,
+        allowOverwrite: Boolean = false,
         onProgress: (doneEntries: Int, totalEntries: Int, bytesDone: Long, bytesTotal: Long) -> Unit,
     ) {
         val parent = destDir.absoluteFile.parentFile
@@ -31,6 +32,15 @@ class ArchiveExtractor {
         val staging = File(parent, destDir.name + STAGING_SUFFIX)
         staging.deleteRecursively()
         staging.mkdirs()
+
+        // Overwrite gate (§8.5): a non-empty destination is only ever
+        // touched after the user's explicit confirm.
+        val destNonEmpty = destDir.isDirectory &&
+            (destDir.listFiles()?.isNotEmpty() == true)
+        if (destNonEmpty && !allowOverwrite) {
+            staging.deleteRecursively()
+            throw ExtractException(ImportProblem.DestinationExists)
+        }
 
         ZipFile(zip).use { archive ->
             val entries = archive.entries().toList()
@@ -45,7 +55,15 @@ class ArchiveExtractor {
             try {
                 for (entry in entries) {
                     if (cancelled.get()) throw ExtractCancelled()
-                    val target = File(staging, entry.name)
+                    // Strip absolute-path prefixes (§8.5), then the
+                    // canonical Zip-Slip guard below still applies.
+                    val safeName = entry.name
+                        .replace('\\', '/')
+                        .trimStart('/')
+                        .replace(Regex("^[A-Za-z]:"), "")
+                        .trimStart('/')
+                    if (safeName.isBlank()) continue
+                    val target = File(staging, safeName)
                     val targetCanonical = target.canonicalPath
                     if (targetCanonical != stagingCanonical &&
                         !targetCanonical.startsWith(stagingCanonical + File.separator)
@@ -66,6 +84,7 @@ class ArchiveExtractor {
                         target.mkdirs()
                     } else {
                         target.parentFile?.mkdirs()
+                        var entryBytes = 0L
                         archive.getInputStream(entry).use { input ->
                             target.outputStream().use { output ->
                                 val buffer = ByteArray(128 * 1024)
@@ -75,8 +94,12 @@ class ArchiveExtractor {
                                     if (read <= 0) break
                                     output.write(buffer, 0, read)
                                     bytesDone += read
+                                    entryBytes += read
                                 }
                             }
+                        }
+                        if (entry.size >= 0 && entryBytes != entry.size) {
+                            throw ExtractException(ImportProblem.ExtractionUnsafe)
                         }
                     }
                     doneEntries++
@@ -86,6 +109,19 @@ class ArchiveExtractor {
                 staging.deleteRecursively()
                 throw e
             }
+        }
+
+        if (destNonEmpty) {
+            // Confirmed overwrite (§8.5): merge the staged tree over
+            // the destination — colliding entries are replaced, files
+            // the archive doesn't mention are preserved, never
+            // silently deleted.
+            try {
+                mergeInto(staging, destDir, cancelled)
+            } finally {
+                staging.deleteRecursively()
+            }
+            return
         }
 
         // Atomic publish: swap the staging tree into place, keeping
@@ -105,9 +141,39 @@ class ArchiveExtractor {
         if (hadDest) backup.deleteRecursively()
     }
 
+    private fun mergeInto(staging: File, destDir: File, cancelled: AtomicBoolean) {
+        staging.walkTopDown().forEach { staged ->
+            if (cancelled.get()) throw ExtractCancelled()
+            val relative = staged.relativeTo(staging)
+            if (relative.path.isEmpty()) return@forEach
+            val target = File(destDir, relative.path)
+            if (staged.isDirectory) {
+                target.mkdirs()
+            } else if (staged.isFile) {
+                target.parentFile?.mkdirs()
+                staged.inputStream().use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            if (cancelled.get()) throw ExtractCancelled()
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun isSymlink(entry: java.util.zip.ZipEntry): Boolean {
         val mode = entry.externalAttributes ushr 16
-        return mode and 0xF000 == 0xA000
+        // Symlink (0xA000) and any other exotic type (fifo/device/
+        // socket/hardlink payloads) are rejected; regular files,
+        // directories, and archives with no unix mode (0) pass.
+        val type = mode and 0xF000
+        return type == 0xA000 ||
+            (type != 0 && type != 0x8000 && type != 0x4000)
     }
 
     companion object {

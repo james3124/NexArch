@@ -37,6 +37,7 @@ import dev.nexarch.ui.settings.ProfileEditorScreen
 import dev.nexarch.ui.settings.SettingsScreen
 import dev.nexarch.ui.theme.Dimens
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * Shell navigation graph (plan §3.4). Until onboarding completes,
@@ -52,16 +53,36 @@ fun NexNavHost() {
     val onboardingDone by container.settings.onboardingDone.collectAsState(initial = false)
     val navController = rememberNavController()
     var pendingPick by remember { mutableStateOf(false) }
+    var pendingBrowse by remember { mutableStateOf(false) }
+    var pendingFolder by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(onboardingDone, pendingPick) {
-        if (onboardingDone && pendingPick) {
-            navController.navigate("browse?pick=true")
-            pendingPick = false
+    // Onboarding finish actions (§7.9): folder pick → picker-mode
+    // browser, "Browse files" → browser, Downloads offer → import
+    // wizard prefilled with that folder. All three are consumed
+    // here once onboarding_done flips, never dropped.
+    LaunchedEffect(onboardingDone, pendingPick, pendingBrowse, pendingFolder) {
+        if (!onboardingDone) return@LaunchedEffect
+        when {
+            pendingFolder != null -> {
+                container.pendingImportFolder.value = pendingFolder
+                pendingFolder = null
+                navController.navigate("import")
+            }
+            pendingPick -> {
+                pendingPick = false
+                navController.navigate("browse?pick=true")
+            }
+            pendingBrowse -> {
+                pendingBrowse = false
+                navController.navigate("browse")
+            }
         }
     }
 
     // Import-service completions ask to open the new game (plan §17.2).
-    LaunchedEffect(container.pendingOpenGame) {
+    // Keyed on onboardingDone so a completion arriving during
+    // onboarding is delivered when the gate lifts, not dropped.
+    LaunchedEffect(container.pendingOpenGame, onboardingDone) {
         container.pendingOpenGame.collect { id ->
             if (id != null && onboardingDone) {
                 container.pendingOpenGame.value = null
@@ -138,7 +159,11 @@ fun NexNavHost() {
     }
 
     if (!onboardingDone) {
-        OnboardingScreen(container.settings) { pickFolder -> pendingPick = pickFolder }
+        OnboardingScreen(container.settings) { pickFolder, browse, folderPath ->
+            pendingPick = pickFolder
+            pendingBrowse = browse
+            pendingFolder = folderPath
+        }
         return
     }
 
@@ -241,15 +266,13 @@ fun NexNavHost() {
             ),
         ) { entry ->
             val action = entry.arguments?.getString("action").orEmpty()
-            val recentGames by androidx.compose.runtime.produceState(
-                initialValue = emptyList<dev.nexarch.domain.model.Game>(),
-            ) {
-                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    container.libraryRepository
-                        .observeGames(dev.nexarch.domain.library.GameSort.LAST_PLAYED)
-                        .first()
-                }
-            }
+            val recents by container.settings.recentExes.collectAsState(
+                initial = emptyList<dev.nexarch.data.settings.RecentExe>(),
+            )
+            val libraryRoots by container.settings.libraryRoots.collectAsState(
+                initial = emptyList<String>(),
+            )
+            val browseScope = androidx.compose.runtime.rememberCoroutineScope()
             FileBrowserScreen(
                 pick = entry.arguments?.getBoolean("pick") ?: false,
                 onPicked = { file ->
@@ -265,17 +288,27 @@ fun NexNavHost() {
                     navController.popBackStack()
                 },
                 onBack = { navController.popBackStack() },
-                recentGames = recentGames,
-                onOpenGame = { id -> navController.navigate("details/$id") },
+                savedStateHandle = entry.savedStateHandle,
+                recents = recents,
+                libraryRoots = libraryRoots.map { java.io.File(it) },
                 onRunExe = { file ->
+                    browseScope.launch {
+                        container.settings.recordRecentExe(file.absolutePath)
+                    }
                     navController.navigate(
                         "play?exe=${android.net.Uri.encode(file.absolutePath)}",
                     )
                 },
                 onAddToLibrary = { folder ->
+                    browseScope.launch {
+                        folder.listFiles()
+                            ?.filter { it.name.endsWith(".exe", true) }
+                            ?.forEach { container.settings.recordRecentExe(it.absolutePath) }
+                    }
                     container.pendingImportFolder.value = folder.absolutePath
                     navController.navigate("import")
                 },
+                onOpenSettings = { navController.navigate("settings") },
             )
         }
         composable("import") { ImportWizardScreen(navController, container) }

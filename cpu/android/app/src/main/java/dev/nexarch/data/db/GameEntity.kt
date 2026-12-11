@@ -1,5 +1,6 @@
 package dev.nexarch.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -11,9 +12,9 @@ import dev.nexarch.domain.model.GameState
 @Entity(
     tableName = "games",
     indices = [
-        Index("exeSha256"),
-        Index("folderPath"),
-        Index("lastPlayedAt"),
+        Index(value = ["exeSha256"], name = "idx_games_exeSha"),
+        Index(value = ["folderPath"], name = "idx_games_folder"),
+        Index(value = ["lastPlayedAt"], name = "idx_games_lastplayed"),
     ],
 )
 data class GameEntity(
@@ -24,6 +25,7 @@ data class GameEntity(
     val engineConfidence: Float,
     val exeRelPath: String,
     val folderPath: String,
+    @ColumnInfo(defaultValue = "''") val folderLabel: String,
     val treeUri: String?,
     val exeSha256: String,
     val sizeBytes: Long,
@@ -46,6 +48,7 @@ fun GameEntity.toDomain(): Game = Game(
     treeUri = treeUri,
     exeSha256 = exeSha256,
     sizeBytes = sizeBytes,
+    sizeMeasuredAt = sizeMeasuredAt,
     presetName = presetName,
     state = runCatching { GameState.valueOf(state) }.getOrDefault(GameState.READY),
     createdAt = createdAt,
@@ -61,10 +64,11 @@ fun Game.toEntity(): GameEntity = GameEntity(
     engineConfidence = engineConfidence,
     exeRelPath = exeRelPath,
     folderPath = folderPath,
+    folderLabel = folderLabel,
     treeUri = treeUri,
     exeSha256 = exeSha256,
     sizeBytes = sizeBytes,
-    sizeMeasuredAt = System.currentTimeMillis(),
+    sizeMeasuredAt = if (sizeMeasuredAt > 0) sizeMeasuredAt else System.currentTimeMillis(),
     presetName = presetName,
     state = state.name,
     createdAt = createdAt,

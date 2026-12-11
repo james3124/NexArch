@@ -18,6 +18,8 @@ data class GameProfile(
     val resolutionScale: Float = 1.0f,
     val inputMode: InputMode = InputMode.Direct,
     val touchLayout: String = "{}",
+    /** Relative-drag sensitivity multiplier (§12.1); 1.5 = stock. */
+    val touchSensitivity: Float = 1.5f,
     val audioEnabled: Boolean = true,
     val args: List<String> = emptyList(),
     val env: Map<String, String> = emptyMap(),
@@ -26,7 +28,10 @@ data class GameProfile(
 ) {
     fun sanitized(): GameProfile = copy(
         stepBudget = stepBudget.coerceIn(1_000, 500_000),
-        resolutionScale = resolutionScale.coerceIn(0.25f, 1.0f),
+        resolutionScale = (resolutionScale.coerceIn(0.25f, 1.0f) * 20).let {
+            (kotlin.math.round(it) / 20f).coerceIn(0.25f, 1.0f)
+        },
+        touchSensitivity = touchSensitivity.coerceIn(0.5f, 3.0f),
         env = env.filterKeys { key ->
             key.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$"))
         },
@@ -40,6 +45,7 @@ data class GameProfile(
         put("resolution_scale", resolutionScale.toDouble())
         put("input_mode", inputMode.name)
         put("touch_layout", touchLayout)
+        put("touch_sensitivity", touchSensitivity.toDouble())
         put("audio_enabled", audioEnabled)
         put("args", org.json.JSONArray(args))
         val envObject = JSONObject()
@@ -61,6 +67,7 @@ data class GameProfile(
                 preset = preset,
                 stepBudget = preset.stepsPerFrame,
                 inputMode = if (engine == EngineKind.UNITY) InputMode.Relative else InputMode.Direct,
+                touchLayout = TouchLayout.defaultsFor(engine).toJson(),
             )
         }
 
@@ -88,6 +95,7 @@ data class GameProfile(
                     InputMode.valueOf(json.optString("input_mode", InputMode.Direct.name))
                 }.getOrDefault(InputMode.Direct),
                 touchLayout = json.optString("touch_layout", "{}"),
+                touchSensitivity = json.optDouble("touch_sensitivity", 1.5).toFloat(),
                 audioEnabled = json.optBoolean("audio_enabled", true),
                 args = args,
                 env = env,

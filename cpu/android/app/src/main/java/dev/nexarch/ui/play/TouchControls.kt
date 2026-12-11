@@ -3,6 +3,7 @@ package dev.nexarch.ui.play
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +66,7 @@ fun TouchControlsOverlay(
                     onButton = onButton,
                     onKeyButton = onKeyButton,
                     onDragTo = null,
+                    onScaleTo = null,
                     onTapSelect = null,
                 )
             }
@@ -103,6 +106,11 @@ fun TouchControlsEditor(
                     onDragTo = { fx, fy ->
                         controls = controls.map {
                             if (it.id == control.id) it.copy(x = fx, y = fy).clamped() else it
+                        }
+                    },
+                    onScaleTo = { scale ->
+                        controls = controls.map {
+                            if (it.id == control.id) it.copy(scale = scale).clamped() else it
                         }
                     },
                     onTapSelect = { selectedId = control.id },
@@ -154,6 +162,31 @@ fun TouchControlsEditor(
                                 }
                             },
                         ) { Text("Kind: ${selected.kind.name}") }
+                        if (selected.kind == TouchControlKind.KEY) {
+                            // Key picker (§7.6): cycle PC scan codes.
+                            val presetKeys = listOf(
+                                0x1C to "Enter", 0x01 to "Esc", 0x39 to "Space",
+                                0x0E to "Backspace", 0x0F to "Tab",
+                                0x48 to "Up", 0x50 to "Down",
+                                0x4B to "Left", 0x4D to "Right",
+                            )
+                            val currentKey = presetKeys.firstOrNull {
+                                it.first == selected.scanCode
+                            } ?: (selected.scanCode to "0x%02X".format(selected.scanCode))
+                            Button(onClick = {
+                                val index = presetKeys.indexOfFirst {
+                                    it.first == selected.scanCode
+                                }
+                                val next = presetKeys[(index + 1).mod(presetKeys.size)]
+                                controls = controls.map {
+                                    if (it.id == selected.id) {
+                                        it.copy(scanCode = next.first)
+                                    } else {
+                                        it
+                                    }
+                                }
+                            }) { Text("Key: ${currentKey.second}") }
+                        }
                         var scaleValue by remember(selected.id) {
                             mutableFloatStateOf(selected.scale)
                         }
@@ -199,8 +232,10 @@ private fun TouchControlView(
     onButton: (TouchControlKind, Boolean) -> Unit,
     onKeyButton: (Int, Boolean) -> Unit,
     onDragTo: ((Float, Float) -> Unit)?,
+    onScaleTo: ((Float) -> Unit)? = null,
     onTapSelect: (() -> Unit)?,
 ) {
+    val latestControl by rememberUpdatedState(control)
     val sizeDp = 64.dp * control.scale
     val offsetX = with(androidx.compose.ui.platform.LocalDensity.current) {
         (maxWidthPx * control.x).toDp()
@@ -228,14 +263,32 @@ private fun TouchControlView(
                 )
                 .pointerInput(control.id, control.kind, onDragTo != null) {
                     if (onDragTo != null) {
-                        detectDragGestures(
-                            onDragStart = { onTapSelect?.invoke() },
-                            onDrag = { change, dragAmount ->
-                                onDragTo(
-                                    (control.x + dragAmount.x / maxWidthPx.toFloat()).coerceIn(0f, 1f),
-                                    (control.y + dragAmount.y / maxHeightPx.toFloat()).coerceIn(0f, 1f),
-                                )
-                                change.consume()
+                        // Editor (§7.6): one-finger drag repositions,
+                        // pinch rescales. Base values are captured at
+                        // gesture start so recomposition mid-gesture
+                        // doesn't lose the accumulated transform.
+                        var baseX by androidx.compose.runtime.mutableFloatStateOf(control.x)
+                        var baseY by androidx.compose.runtime.mutableFloatStateOf(control.y)
+                        var baseScale by androidx.compose.runtime.mutableFloatStateOf(control.scale)
+                        var zoomAccumulator = 1f
+                        detectTransformGestures(
+                            onGestureStart = {
+                                onTapSelect?.invoke()
+                                baseX = latestControl.x
+                                baseY = latestControl.y
+                                baseScale = latestControl.scale
+                                zoomAccumulator = 1f
+                            },
+                            onGesture = { _, pan, zoom, _ ->
+                                baseX = (baseX + pan.x / maxWidthPx.toFloat()).coerceIn(0f, 1f)
+                                baseY = (baseY + pan.y / maxHeightPx.toFloat()).coerceIn(0f, 1f)
+                                onDragTo(baseX, baseY)
+                                if (zoom != 1f) {
+                                    zoomAccumulator *= zoom
+                                    onScaleTo?.invoke(
+                                        (baseScale * zoomAccumulator).coerceIn(0.6f, 1.6f),
+                                    )
+                                }
                             },
                         )
                     } else if (onTapSelect != null) {

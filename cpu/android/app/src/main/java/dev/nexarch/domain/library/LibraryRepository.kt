@@ -69,8 +69,16 @@ interface LibraryRepository {
     /** Residing folders of all games (log pruning, diagnostics). */
     suspend fun gameFolders(): List<File>
 
-    /** Re-point a MISSING/BROKEN entry at a (moved) folder (M7). */
-    suspend fun relinkGame(gameId: String, folder: File): Game?
+    /**
+     * Assess a candidate re-link folder without committing (§8.9):
+     * hash-matches the stored executable identity, differs, or the
+     * folder has no usable executable at all.
+     */
+    suspend fun relinkCheck(gameId: String, folder: File): RelinkAssessment
+
+    /** Commit a re-link to [folder]/[exeRelPath], carrying the old
+     *  sidecar profile + cover over (§8.9). */
+    suspend fun relinkGame(gameId: String, folder: File, exeRelPath: String? = null): Game?
 
     /** Re-point an entry after its folder was relocated (M7);
      *  verifies the executable hash when one is stored. */
@@ -78,4 +86,28 @@ interface LibraryRepository {
 
     /** Existing library entry owning an exe SHA-256, if any (§8.4). */
     suspend fun findByExeHash(sha256: String): Game?
+
+    /** Entries residing in [folderPath] (secondary dedupe key, §8.4). */
+    suspend fun findByFolderPath(folderPath: String): List<Game>
+
+    /** Recreate missing `.nexarch/` sidecars from their rows
+     *  (crash between row insert and sidecar write, §8.2 step 6). */
+    suspend fun ensureSidecars()
+}
+
+/** Result of [LibraryRepository.relinkCheck] (§8.9). */
+sealed interface RelinkAssessment {
+    /** Folder's executable hashes to the stored identity. */
+    data class Matched(val exeRelPath: String, val sha256: String) : RelinkAssessment
+    /** Usable executable found, but it is not the recorded game. */
+    data class Mismatch(
+        val exeRelPath: String,
+        val sha256: String,
+        val storedSha256: String,
+        val storedExeRelPath: String,
+    ) : RelinkAssessment
+    /** No executable to link to (folder unusable for re-link). */
+    data object NoExecutable : RelinkAssessment
+    /** Game id not in the library (stale UI). */
+    data object UnknownGame : RelinkAssessment
 }

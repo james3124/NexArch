@@ -58,6 +58,40 @@
 > `testDebugUnitTest` and `assembleDebugAndroidTest`), and on-device
 > QA still has to be run and recorded per `docs/android_qa.md` —
 > no device-QA pass is claimed here.
+>
+> **Completion sweep (2026-12-11, audit-driven):** a section-by-section
+> audit of the implementation against this plan closed the remaining
+> gaps in code: NavHost/onboarding/browser wiring arity breaks and
+> dropped onboarding actions; `WAKE_LOCK` permission (the extraction
+> service crashed without it); portrait/landscape manifest lock
+> removal; archive duplicate-hash no longer deletes the extracted
+> game and overwrite is re-checked at the *actual* destination with
+> merge-preserve semantics; bounded `.rsrc`-only `PeIcon` reads;
+> Room v3 (A.3 alignment: `folderLabel`, named indices, composite
+> session index, FK `ON DELETE SET NULL`, manual 1→2→3 migrations);
+> hash-gated re-link carrying profile+cover and a real
+> choose-executable picker; LINK_ONLY assignment; sidecar recreation
+> at startup; recents (§9.3); §15.1 volume knob + profile sensitivity;
+> Rust A.1 strict BAD_PARAMS + `destroyMs` observability; JNI
+> nullability honesty; AudioEngine pause-on-empty loop and bridge
+> audio-stats plumbing (HUD amber, session-row recording, High-only
+> suggestion); storage-vanished verdict; visible watchdog verdict
+> cards with evidence; menu/editor input gating, Direct-mode
+> second-pointer right-click, IME backspace fix, split-screen pause;
+> bottom-sheet menu with Playing states (Starting/Paused chip);
+> per-variant `cargoNdkDebug/Release`, `-PdebugSigning` fallback,
+> zipalign CI gate, short-SHA artifacts; §4.8 fixtures
+> (`pe/*.exe`, `archives/tiny_game.zip`) + `FixtureGamesTest`;
+> Compose-test harness smoke (§19.2 wiring). Still external, by
+> design: the CI run that compiles/tests this sweep, and the
+> on-device QA pass (§19.4/H) — no APK was built locally for it.
+> Known retained deviations: `crates/gfx-android` stays in the
+> workspace as the bridge's Android surface implementation (it is
+> out of the direct `cargoNdk -p` list; deleting it would break
+> `nexarch-android-bridge`), unicode text glyphs remain for rail /
+> touch-control icons (TalkBack labels added), and the
+> HardcodedText-as-error lint migration of the remaining literal UI
+> strings is unfinished mechanical work.
 
 ## Table of contents
 
@@ -2099,6 +2133,12 @@ Concrete changes, all in M0, in one commit:
    `GfxView.kt`) and `crates/gfx-android` from the workspace's
    Android build graph; the `cargoNdk` Exec task builds only
    `-p nexarch-android-bridge`.
+   **Amendment (completion sweep):** `crates/gfx-android` is retained
+   as a workspace member because `nexarch-android-bridge` depends on
+   its `AndroidSurface`/FFI implementation; it is removed from the
+   direct `cargoNdk -p` build list (built transitively as a
+   dependency), and the legacy `dev.cpugfx` Kotlin sources are
+   deleted. Deleting the crate itself would break the bridge.
 3. `MainActivity` (new host, §3.3) replaces `NexActivity` in the
    manifest in the same commit that deletes `NexActivity.kt`
    (parity checklist in M0 exit criteria) — never two launcher

@@ -13,13 +13,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -56,8 +59,12 @@ fun OnboardingScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = 0) { 3 }
-    var granted by remember { mutableStateOf(Paths.hasAllFilesAccess(context)) }
+    // Saveable pager: process death on page 2 resumes on page 2
+    // (§7.9/H.1), and onboarding_done is still false.
+    var savedPage by rememberSaveable { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState(initialPage = savedPage) { 3 }
+    LaunchedEffect(pagerState.currentPage) { savedPage = pagerState.currentPage }
+    var granted by rememberSaveable { mutableStateOf(Paths.hasAllFilesAccess(context)) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -74,7 +81,7 @@ fun OnboardingScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted = Paths.hasAllFilesAccess(context) }
 
-    val downloadOffers by produceState(initialValue = emptyList<File>()) {
+    val downloadOffers by produceState(initialValue = emptyList<File>(), granted) {
         value = withContext(Dispatchers.IO) {
             if (!Paths.hasAllFilesAccess(context)) {
                 emptyList()

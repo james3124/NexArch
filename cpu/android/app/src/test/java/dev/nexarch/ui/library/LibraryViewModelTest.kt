@@ -99,13 +99,28 @@ class LibraryViewModelTest {
         override suspend fun gameFolders(): List<File> =
             error("not used by LibraryViewModel")
 
-        override suspend fun relinkGame(gameId: String, folder: File): Game? =
+        override suspend fun relinkCheck(
+            gameId: String,
+            folder: File,
+        ): dev.nexarch.domain.library.RelinkAssessment =
             error("not used by LibraryViewModel")
+
+        override suspend fun relinkGame(
+            gameId: String,
+            folder: File,
+            exeRelPath: String?,
+        ): Game? = error("not used by LibraryViewModel")
 
         override suspend fun relocateGame(gameId: String, newFolder: File): Game? =
             error("not used by LibraryViewModel")
 
         override suspend fun findByExeHash(sha256: String): Game? =
+            error("not used by LibraryViewModel")
+
+        override suspend fun findByFolderPath(folderPath: String): List<Game> =
+            error("not used by LibraryViewModel")
+
+        override suspend fun ensureSidecars() =
             error("not used by LibraryViewModel")
     }
 

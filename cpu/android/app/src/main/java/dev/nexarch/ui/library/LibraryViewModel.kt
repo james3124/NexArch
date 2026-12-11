@@ -3,6 +3,7 @@ package dev.nexarch.ui.library
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.nexarch.domain.library.GameSort
@@ -19,11 +20,20 @@ import java.io.File
 /**
  * Library screen state (plan §3.5), lifecycle-scoped.
  */
-class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
+class LibraryViewModel(
+    private val repo: LibraryRepository,
+    private val savedStateHandle: SavedStateHandle? = null,
+) : ViewModel() {
 
-    var sort by mutableStateOf(GameSort.LAST_PLAYED)
+    // Search query + sort survive process death (§3.5) via the
+    // destination's SavedStateHandle when the NavHost provides one.
+    var sort by mutableStateOf(
+        savedStateHandle?.get<String>(KEY_SORT)?.let { name ->
+            runCatching { GameSort.valueOf(name) }.getOrDefault(GameSort.LAST_PLAYED)
+        } ?: GameSort.LAST_PLAYED,
+    )
         private set
-    var query by mutableStateOf("")
+    var query by mutableStateOf(savedStateHandle?.get<String>(KEY_QUERY) ?: "")
         private set
 
     private val _games = MutableStateFlow<List<Game>>(emptyList())
@@ -48,11 +58,20 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
 
     fun setSort(next: GameSort) {
         sort = next
+        savedStateHandle?.set(KEY_SORT, next.name)
         restart()
     }
 
     fun setQuery(value: String) {
         query = value
+        savedStateHandle?.set(KEY_QUERY, value)
+    }
+
+    /** Unregister only; files untouched (§7.1 long-press menu). */
+    fun removeGame(gameId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.remove(gameId) }
+        }
     }
 
     fun registerFolder(path: String) {
@@ -80,5 +99,10 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
                 loading = false
             }
         }
+    }
+
+    private companion object {
+        const val KEY_SORT = "library_sort"
+        const val KEY_QUERY = "library_query"
     }
 }

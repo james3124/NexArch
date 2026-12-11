@@ -49,8 +49,10 @@ adb install app-debug.apk        # or the release APK
       suggested exe is the launcher, title and size correct
       (size matches desktop `du` within 1% — H.2).
 - [ ] Play each game 60 s at **Medium** profile. Record presented
-      verdict + fps (+ steps/s) from the HUD for each (results log).
-      Never claim success beyond the presented verdict (§16.3).
+      verdict + fps (+ steps/s) from the HUD for each (results log),
+      and capture a screenshot of the running game via the HUD at
+      ~30 s (evidence for the log). Never claim success beyond the
+      presented verdict (§16.3).
 - [ ] Background at 30 s, foreground: session continues, same frame.
 - [ ] Open each game folder in an external file manager: confirm
       `.nexarch/profile.json` exists and registration alone added no
@@ -106,12 +108,25 @@ adb install app-debug.apk        # or the release APK
 ## 5. Instrumented tests (developer-only)
 
 CI compiles the instrumented tests (`assembleDebugAndroidTest`) but
-never runs them — they need a device. Currently only
-`NexBridgeSmokeTest` exists (§19.3's `AudioEngineTest`,
-`ImportFlowTest` and `ReleaseSmokeTest` are not yet written): it loads
-the native bridge and checks the no-session queries (telemetry array
-size 5, readable last-error, audio stats size 3). It does **not**
-start a guest session.
+never runs them — they need a device, so this section is the gate.
+All four §19.3 tests exist:
+
+- `NexBridgeSmokeTest` — loads the native bridge and checks the
+  no-session queries (telemetry array size 6 incl. `destroyMs`,
+  readable last-error, audio stats size 3, guest exit −1). It does
+  **not** start a guest session (that needs a Surface + fixture PE
+  on a real device — record it manually in §1 instead).
+- `AudioEngineTest` — start/stop without a session doesn't crash;
+  the §13.3 tone-drain check needs a guest fixture generating audio
+  (manual, §1).
+- `ImportFlowTest` — fixture zip → extract → register → sidecar
+  `profile.json` exists (drives extractor/planner/repository
+  directly; the wizard UI path is covered by §1/§2 manual steps).
+- `ReleaseSmokeTest` — same bridge-load assertions against the
+  **release** APK (guards the §18.4 R8 keeps). Install the release
+  APK, not debug, when running it.
+- `ComposeSmokeTest` — Compose test-rule harness smoke (§19.2
+  wiring; full screen-flow coverage is manual per §2–§4).
 
 ```sh
 # from the CI artifacts of a ci run (or a local SDK-only build):
@@ -124,7 +139,10 @@ adb shell am instrument -w -r \
 ```
 
 Expected: `OK (3 tests)`. Any hang or crash here blocks everything
-else in this runbook — file it before continuing.
+else in this runbook — file it before continuing. Run the remaining
+classes the same way by swapping the `-e class` value
+(`AudioEngineTest`, `ui.ImportFlowTest`, `bridge.ReleaseSmokeTest`
+against the release APK, `ui.ComposeSmokeTest`).
 
 ## 6. Performance gates (§19.5, recorded per device)
 

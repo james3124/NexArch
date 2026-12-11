@@ -16,6 +16,10 @@ object PlayInputRouter {
 
     @Volatile
     var motionHandler: ((MotionEvent) -> Unit)? = null
+
+    /** Multi-window enter/exit (§12.4 split-screen pause). */
+    @Volatile
+    var multiWindowHandler: ((Boolean) -> Unit)? = null
 }
 
 /**
@@ -145,12 +149,21 @@ object GamepadInput {
     private fun slotFor(deviceId: Int): Int {
         slotByDevice[deviceId]?.let { return it }
         if (slotByDevice.size >= 4) {
-            // Evict the longest-lived mapping to free a slot.
+            // Evict the longest-lived mapping to free a slot, and
+            // zero the evicted pad's guest state first (§12.2).
             val eldest = slotByDevice.keys.first()
-            slotByDevice.remove(eldest)
+            val evictedSlot = slotByDevice.remove(eldest)
             pads.remove(eldest)
+            if (evictedSlot != null) {
+                NexBridge.nativeGamepad(
+                    floatArrayOf(evictedSlot.toFloat(), 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+                )
+            }
         }
-        val slot = minOf(slotByDevice.size, 3)
+        // First free slot (size-based allocation collides after a
+        // mid-range pad disconnects: {1,2} + new pad must not reuse 2).
+        val used = slotByDevice.values.toSet()
+        val slot = (0..3).first { it !in used }
         slotByDevice[deviceId] = slot
         return slot
     }

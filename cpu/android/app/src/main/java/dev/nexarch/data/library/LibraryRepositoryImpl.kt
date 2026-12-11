@@ -7,8 +7,10 @@ import dev.nexarch.data.db.toEntity
 import dev.nexarch.domain.model.FAILURE_PROCESS_DIED
 import dev.nexarch.data.files.CoverStore
 import dev.nexarch.data.files.GameProfileStore
+import dev.nexarch.domain.import.EngineDetector
 import dev.nexarch.domain.library.GameSort
 import dev.nexarch.domain.library.LibraryRepository
+import dev.nexarch.domain.library.RelinkAssessment
 import dev.nexarch.domain.model.Game
 import dev.nexarch.domain.model.GameState
 import dev.nexarch.domain.model.PlaySession
@@ -22,9 +24,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import dev.nexarch.domain.session.TouchLayout
+import dev.nexarch.util.Hashing
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
 
 /**
@@ -57,20 +60,30 @@ class LibraryRepositoryImpl(
         withContext(Dispatchers.IO) {
             val exe = pickExecutable(folder)
             val now = System.currentTimeMillis()
+            val detection = EngineDetector.detect(folder)
+            val preset = GameProfile.defaultsFor(detection.kind).preset
             val game = Game(
                 id = UUID.randomUUID().toString(),
                 title = folder.name.ifBlank { "Game" },
+                engineKind = detection.kind,
+                engineConfidence = detection.confidence,
                 exeRelPath = exe?.name ?: "",
                 folderPath = folder.absolutePath,
                 treeUri = treeUri,
-                exeSha256 = exe?.let(::sha256) ?: "",
+                exeSha256 = exe?.let { Hashing.sha256(it) } ?: "",
                 sizeBytes = folderSize(folder),
-                presetName = "Medium",
-                state = if (exe != null) GameState.READY else GameState.BROKEN,
+                sizeMeasuredAt = now,
+                presetName = preset.label,
+                state = when {
+                    exe == null -> GameState.BROKEN
+                    treeUri != null && settingsRepo?.hasAllFilesAccessNow() == false ->
+                        GameState.LINK_ONLY
+                    else -> GameState.READY
+                },
                 createdAt = now,
             )
             dao.upsert(game.toEntity())
-            writeSidecarProfile(folder)
+            writeSidecarProfile(folder, preset.label, detection.kind)
             runCatching { coverStore.ensureCoverFromIcon(folder, game.exeRelPath) }
             game
         }
@@ -97,10 +110,18 @@ class LibraryRepositoryImpl(
             exeRelPath = exeRelPath,
             folderPath = folder.absolutePath,
             treeUri = treeUri,
-            exeSha256 = sha256.ifEmpty { exeFile?.takeIf { it.isFile }?.let(::sha256) ?: "" },
+            exeSha256 = sha256.ifEmpty {
+                exeFile?.takeIf { it.isFile }?.let { Hashing.sha256(it) } ?: ""
+            },
             sizeBytes = sizeBytes,
+            sizeMeasuredAt = System.currentTimeMillis(),
             presetName = presetName,
-            state = if (exeFile != null && exeFile.isFile) GameState.READY else GameState.BROKEN,
+            state = when {
+                exeFile == null || !exeFile.isFile -> GameState.BROKEN
+                treeUri != null && settingsRepo?.hasAllFilesAccessNow() == false ->
+                    GameState.LINK_ONLY
+                else -> GameState.READY
+            },
             createdAt = System.currentTimeMillis(),
         )
         dao.upsert(game.toEntity())
@@ -117,6 +138,7 @@ class LibraryRepositoryImpl(
 
     override suspend fun recordSessionEnd(session: PlaySession) {
         sessionsDao.upsert(session.toEntity())
+        if (session.gameId == null) sessionsDao.pruneEphemeral()
         session.gameId?.let { gameId ->
             sessionsDao.pruneForGame(gameId)
             dao.byId(gameId)?.let { entity ->
@@ -150,18 +172,53 @@ class LibraryRepositoryImpl(
     override suspend fun gameFolders(): List<File> =
         dao.observeAll().first().map { File(it.folderPath) }
 
-    override suspend fun relinkGame(gameId: String, folder: File): Game? =
+    override suspend fun relinkCheck(gameId: String, folder: File): RelinkAssessment =
+        withContext(Dispatchers.IO) {
+            val entity = dao.byId(gameId) ?: return@withContext RelinkAssessment.UnknownGame
+            if (!folder.isDirectory) return@withContext RelinkAssessment.NoExecutable
+            val exe = File(folder, entity.exeRelPath).takeIf { it.isFile }
+                ?: pickExecutable(folder)
+                ?: return@withContext RelinkAssessment.NoExecutable
+            val rel = exe.relativeTo(folder).path.replace(File.separatorChar, '/')
+            val sha = Hashing.sha256(exe)
+            if (entity.exeSha256.isNotEmpty() && sha == entity.exeSha256) {
+                RelinkAssessment.Matched(rel, sha)
+            } else if (entity.exeSha256.isEmpty()) {
+                RelinkAssessment.Matched(rel, sha)
+            } else {
+                RelinkAssessment.Mismatch(rel, sha, entity.exeSha256, entity.exeRelPath)
+            }
+        }
+
+    override suspend fun relinkGame(gameId: String, folder: File, exeRelPath: String?): Game? =
         withContext(Dispatchers.IO) {
             val entity = dao.byId(gameId) ?: return@withContext null
-            val exe = File(folder, entity.exeRelPath).takeIf { it.isFile }
+            val exe = (exeRelPath?.let { File(folder, it) }?.takeIf { it.isFile })
+                ?: File(folder, entity.exeRelPath).takeIf { it.isFile }
                 ?: pickExecutable(folder)
                 ?: return@withContext null
             val rel = exe.relativeTo(folder).path.replace(File.separatorChar, '/')
+            // Carry the old sidecar (profile.json + cover) to the new
+            // folder so a moved game keeps its tuning (§8.9).
+            val oldSidecar = File(entity.folderPath, GameProfileStore.SIDECAR_DIR)
+            val newSidecar = File(folder, GameProfileStore.SIDECAR_DIR)
+            if (oldSidecar != newSidecar && oldSidecar.isDirectory) {
+                runCatching {
+                    newSidecar.mkdirs()
+                    File(oldSidecar, GameProfileStore.PROFILE_FILE).takeIf { it.isFile }
+                        ?.copyTo(File(newSidecar, GameProfileStore.PROFILE_FILE), overwrite = true)
+                    File(oldSidecar, CoverStore.COVER_FILE).takeIf { it.isFile }
+                        ?.copyTo(File(newSidecar, CoverStore.COVER_FILE), overwrite = true)
+                }
+            }
             val updated = entity.copy(
                 folderPath = folder.absolutePath,
+                folderLabel = folder.name,
                 treeUri = null,
                 exeRelPath = rel,
-                exeSha256 = sha256(exe),
+                exeSha256 = Hashing.sha256(exe),
+                sizeBytes = folderSize(folder),
+                sizeMeasuredAt = System.currentTimeMillis(),
                 state = GameState.READY.name,
             )
             dao.upsert(updated)
@@ -173,11 +230,12 @@ class LibraryRepositoryImpl(
             val entity = dao.byId(gameId) ?: return@withContext null
             val exe = File(newFolder, entity.exeRelPath)
             if (!exe.isFile) return@withContext null
-            if (entity.exeSha256.isNotEmpty() && sha256(exe) != entity.exeSha256) {
+            if (entity.exeSha256.isNotEmpty() && Hashing.sha256(exe) != entity.exeSha256) {
                 return@withContext null
             }
             val updated = entity.copy(
                 folderPath = newFolder.absolutePath,
+                folderLabel = newFolder.name,
                 treeUri = null,
                 state = GameState.READY.name,
             )
@@ -189,6 +247,31 @@ class LibraryRepositoryImpl(
         if (sha256.isEmpty()) return null
         val id = dao.idByExeHash(sha256) ?: return null
         return dao.byId(id)?.toDomain()
+    }
+
+    override suspend fun findByFolderPath(folderPath: String): List<Game> =
+        dao.byFolderPath(folderPath).map { it.toDomain() }
+
+    override suspend fun ensureSidecars() {
+        withContext(Dispatchers.IO) {
+            dao.observeAll().first().forEach { entity ->
+                val folder = File(entity.folderPath)
+                if (!folder.isDirectory) return@forEach
+                // logs/ is created lazily at first play; make sure the
+                // sidecar root itself exists so profile writes and the
+                // §8.2 crash-between-row-and-sidecar case reconcile.
+                runCatching {
+                    val sidecar = File(folder, GameProfileStore.SIDECAR_DIR)
+                    sidecar.mkdirs()
+                    if (!profileStore.profileFile(folder).isFile) {
+                        val engine = runCatching {
+                            EngineKind.valueOf(entity.engineKind)
+                        }.getOrDefault(EngineKind.UNKNOWN)
+                        writeSidecarProfile(folder, entity.presetName, engine)
+                    }
+                }
+            }
+        }
     }
 
     override suspend fun profileFor(game: Game): GameProfile =
@@ -208,17 +291,31 @@ class LibraryRepositoryImpl(
 
     override suspend fun refreshStates() {
         withContext(Dispatchers.IO) {
+            val allFiles = settingsRepo?.hasAllFilesAccessNow() ?: true
+            val now = System.currentTimeMillis()
             dao.observeAll().first().forEach { entity ->
                 val folder = File(entity.folderPath)
+                var updated = entity
                 val newState = when {
                     !folder.isDirectory -> GameState.MISSING
                     entity.exeRelPath.isEmpty() ||
                         !File(folder, entity.exeRelPath).isFile -> GameState.BROKEN
+                    entity.treeUri != null && !allFiles -> GameState.LINK_ONLY
                     else -> GameState.READY
                 }
                 if (newState.name != entity.state) {
-                    dao.upsert(entity.copy(state = newState.name))
+                    updated = updated.copy(state = newState.name)
                 }
+                // §8.8: re-measure sizes stale by more than 7 days.
+                if (folder.isDirectory &&
+                    now - entity.sizeMeasuredAt > 7L * 86_400_000L
+                ) {
+                    updated = updated.copy(
+                        sizeBytes = folderSize(folder),
+                        sizeMeasuredAt = now,
+                    )
+                }
+                if (updated != entity) dao.upsert(updated)
             }
         }
     }
@@ -237,19 +334,6 @@ class LibraryRepositoryImpl(
                 if (helpers.any { stem.startsWith(it) }) 1 else 0
             }.thenBy { it.name.lowercase() },
         ).first()
-    }
-
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun folderSize(folder: File): Long {
@@ -274,11 +358,19 @@ class LibraryRepositoryImpl(
             val preset = ProfilePreset.entries.firstOrNull {
                 it.label.equals(presetName, ignoreCase = true)
             } ?: globals.defaultPreset
-            val profile = GameProfile.defaultsFor(engine).copy(
+            val engineDefaults = GameProfile.defaultsFor(engine)
+            val profile = engineDefaults.copy(
                 preset = preset,
                 stepBudget = preset.stepsPerFrame,
                 resolutionScale = globals.resolutionScale,
-                inputMode = globals.inputModeDefault,
+                // §15.2 engine defaults win over the global input
+                // mode when the engine is known (Unity = Relative).
+                inputMode = if (engine == EngineKind.UNKNOWN) {
+                    globals.inputModeDefault
+                } else {
+                    engineDefaults.inputMode
+                },
+                touchLayout = TouchLayout.defaultsFor(engine).toJson(),
                 audioEnabled = globals.audioEnabled,
             )
             profileStore.write(folder, profile)

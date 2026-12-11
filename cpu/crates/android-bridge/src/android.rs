@@ -289,17 +289,18 @@ fn apply_launch(
 ) -> Result<(), i32> {
     let exe = params.exe.clone().ok_or(ERR_BAD_PARAMS)?;
     let exe_path = PathBuf::from(&exe);
+    // Defense in depth behind the create-time A.1 check: no silent
+    // fallbacks to "." or the exe parent.
     let workdir = params
         .workdir
         .as_ref()
         .map(PathBuf::from)
-        .or_else(|| exe_path.parent().map(|parent| parent.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
+        .ok_or(ERR_BAD_PARAMS)?;
     let sandbox = params
         .sandbox
         .as_ref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| workdir.clone());
+        .ok_or(ERR_BAD_PARAMS)?;
 
     let core = session.session_mut();
     core.win32.add_sandbox_root(nexarch_windows::SandboxRoot::new(
@@ -405,13 +406,17 @@ fn create(
         LAST_ERROR.store(ERR_SURFACE_INVALID, Ordering::Release);
         return 0;
     }
-    // A non-empty params bundle without an exe is a caller bug.
-    if parsed.exe.is_none()
-        && (parsed.workdir.is_some() || parsed.sandbox.is_some() || !parsed.args.is_empty())
-    {
+    // Appendix A.1 (frozen): exe, workdir and sandbox are all
+    // required; any missing key is BAD_PARAMS (2), including a
+    // wholly empty bundle. Callers must never silently root the
+    // guest sandbox at "." or the exe's parent.
+    if parsed.exe.is_none() || parsed.workdir.is_none() || parsed.sandbox.is_none() {
         LAST_ERROR.store(ERR_BAD_PARAMS, Ordering::Release);
         return 0;
     }
+    // A fresh create starts from the Medium preset default; an
+    // omitted profile.preset must not inherit the last session's.
+    PROFILE_CODE.store(1, Ordering::Release);
     // SAFETY: `env` and `surface` are live JNI references for this call.
     let window = unsafe { ANativeWindow_fromSurface(env, surface) };
     if window.is_null() {
@@ -1122,7 +1127,11 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeTelemetry(
                     DESTROY_MS.load(Ordering::Relaxed).min(i64::from(i32::MAX) as u64) as i32,
                 ]
             })
-            .unwrap_or_default();
+            // No live session: counters read as zero, but the last
+            // destroy measurement (§11.5) must stay observable —
+            // returning all-zeros here made destroyMs permanently 0
+            // because teardown runs before the final poll.
+            .unwrap_or([0, 0, 0, 0, 0, DESTROY_MS.load(Ordering::Relaxed).min(i64::from(i32::MAX) as u64) as i32]);
         let array = env.new_int_array(6).ok()?;
         let _ = env.set_int_array_region(&array, 0, &values);
         Some(array.into_raw())

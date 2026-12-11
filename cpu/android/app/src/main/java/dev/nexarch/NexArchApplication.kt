@@ -1,11 +1,13 @@
 package dev.nexarch
 
+import android.app.ActivityLifecycleCallbacks
 import android.app.Application
+import android.os.Bundle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -21,6 +23,13 @@ class NexArchApplication : Application() {
 
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** True while at least one activity is started (foreground). */
+    @Volatile
+    var isForeground: Boolean = false
+        private set
+
+    private var startedActivities = 0
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
@@ -34,19 +43,54 @@ class NexArchApplication : Application() {
         }
         runCatching { marker.writeText("running") }
 
+        // Foreground tracking for the §16.5 heartbeat: the marker is
+        // cleared while foreground-visible and re-armed when the app
+        // backgrounds, so a kill from the recents screen still reads
+        // as an unclean end while a clean in-app exit does not.
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
+            override fun onActivityStarted(activity: android.app.Activity) {
+                startedActivities++
+                isForeground = true
+            }
+            override fun onActivityResumed(activity: android.app.Activity) {}
+            override fun onActivityPaused(activity: android.app.Activity) {}
+            override fun onActivityStopped(activity: android.app.Activity) {
+                startedActivities--
+                if (startedActivities <= 0) {
+                    startedActivities = 0
+                    isForeground = false
+                    runCatching { File(filesDir, "dirty_shutdown").writeText("running") }
+                }
+            }
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
+            override fun onActivityDestroyed(activity: android.app.Activity) {}
+        })
+
         startupScope.launch {
             runCatching { container.libraryRepository.closeDanglingSessions() }
+            runCatching { container.libraryRepository.ensureSidecars() }
             runCatching {
                 // Stale extraction/relocate staging from a killed run
-                // (plan §5.3): sibling temp folders next to games.
-                val parents = container.libraryRepository.gameFolders()
-                    .mapNotNull { it.parentFile }
-                    .distinct()
+                // (plan §5.3): sibling temp folders next to games,
+                // next to user-picked library roots, and in Downloads
+                // (archives are usually extracted there first).
+                val roots = container.settings.libraryRoots.first()
+                val parents = (container.libraryRepository.gameFolders().mapNotNull { it.parentFile } +
+                    roots.map { File(it) } +
+                    listOfNotNull(
+                        runCatching {
+                            android.os.Environment.getExternalStoragePublicDirectory(
+                                android.os.Environment.DIRECTORY_DOWNLOADS,
+                            )
+                        }.getOrNull(),
+                    )).distinct()
                 parents.forEach { parent ->
                     parent.listFiles()?.forEach { child ->
                         if (child.isDirectory &&
                             (child.name.endsWith(".nexarch-tmp") ||
-                                child.name.endsWith(".nexarch-move"))
+                                child.name.endsWith(".nexarch-move") ||
+                                child.name.endsWith(".nexarch-old"))
                         ) {
                             child.deleteRecursively()
                         }
@@ -67,12 +111,17 @@ class NexArchApplication : Application() {
                     .toSet()
                 container.diagnosticsStore.pruneOldLogs(folders, keepDays, protectedNames)
             }
-            // Heartbeat (§16.5): re-arm every 30 s while the process
-            // lives; cleared on clean session end via
-            // clearCrashMarker(). A death without cleanup re-arms.
+            // Foreground heartbeat (§16.5): while the process is
+            // foreground-visible the run counts as clean, so the
+            // marker is cleared periodically; it is re-written when
+            // the app backgrounds (see onTrimMemory-style hook in
+            // [markBackgrounded]) so a background kill is detected
+            // at next start. NOTE: an unconditional re-arm loop here
+            // would resurrect the marker after every clean session
+            // end and produce false "closed unexpectedly" dialogs.
             while (true) {
                 delay(CLEAN_MARKER_DELAY_MS)
-                runCatching { marker.writeText("running") }
+                if (isForeground) runCatching { marker.delete() }
             }
         }
     }

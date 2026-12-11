@@ -42,6 +42,7 @@ class GameDaoTest {
         engineConfidence = 0.3f,
         exeRelPath = "Test.exe",
         folderPath = "/games/Test",
+        folderLabel = "Test",
         treeUri = null,
         exeSha256 = "abc123",
         sizeBytes = 1024,
@@ -65,7 +66,33 @@ class GameDaoTest {
     }
 
     @Test
+    fun searchByTitleAndByFolderPath() = runBlocking {
+        val dao = db.gameDao()
+        dao.upsert(gameEntity())
+        dao.upsert(
+            gameEntity(id = "g2").copy(
+                title = "Other Quest",
+                folderPath = "/games/Other",
+                folderLabel = "Other",
+                exeSha256 = "def456",
+            ),
+        )
+        dao.upsert(
+            gameEntity(id = "g3").copy(
+                title = "Test Quest II",
+                exeSha256 = "ghi789",
+            ),
+        )
+        val hits = dao.searchByTitle("%test%").first()
+        assertEquals(2, hits.size)
+        assertEquals(2, dao.byFolderPath("/games/Test").size)
+        assertEquals(1, dao.byFolderPath("/games/Other").size)
+    }
+
+    @Test
     fun sessionRowsDanglingAndPrune() = runBlocking {
+        // FK: sessions reference games(id); the parent row must exist.
+        db.gameDao().upsert(gameEntity())
         val dao = db.playSessionDao()
         val base = PlaySessionEntity(
             id = "s1",

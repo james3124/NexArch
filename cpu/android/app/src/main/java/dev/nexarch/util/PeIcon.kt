@@ -16,16 +16,54 @@ import java.nio.ByteOrder
  */
 object PeIcon {
 
-    fun extract(exe: File): Bitmap? {
-        val bytes = runCatching { exe.readBytes() }.getOrNull() ?: return null
-        return extract(bytes)
-    }
+    /**
+     * Bounded extraction for real files (plan §8.8): only the `.rsrc`
+     * section is read into memory. A multi-GB exe must never be
+     * loaded whole for a 256×256 icon.
+     */
+    fun extract(exe: File): Bitmap? = runCatching {
+        java.io.RandomAccessFile(exe, "r").use { raf ->
+            val length = raf.length()
+            if (length < 0x200) return@runCatching null
+            val headSize = minOf(length, MAX_HEAD_BYTES.toLong()).toInt()
+            val head = ByteArray(headSize)
+            raf.seek(0)
+            raf.readFully(head)
+            val parsed = parseHeaders(head) ?: return@runCatching null
+            val section = parsed.sections.firstOrNull {
+                parsed.rsrcRva >= it.virtualAddress &&
+                    parsed.rsrcRva < it.virtualAddress + maxOf(it.virtualSize, it.rawSize)
+            } ?: return@runCatching null
+            if (section.rawSize <= 0 || section.rawSize > MAX_RESOURCE_BYTES) return@runCatching null
+            if (section.rawPointer.toLong() + section.rawSize > length) return@runCatching null
+            val resourceBytes = ByteArray(section.rawSize)
+            raf.seek(section.rawPointer.toLong())
+            raf.readFully(resourceBytes)
+            decodeResources(
+                bytes = resourceBytes,
+                rsrcRva = parsed.rsrcRva,
+                rvaToOffset = { rva ->
+                    if (rva >= section.virtualAddress &&
+                        rva < section.virtualAddress + maxOf(section.virtualSize, section.rawSize)
+                    ) {
+                        rva - section.virtualAddress
+                    } else {
+                        null
+                    }
+                },
+            )
+        }
+    }.getOrNull()
 
     fun extract(bytes: ByteArray): Bitmap? = runCatching {
         decode(bytes)
     }.getOrNull()
 
-    private fun decode(bytes: ByteArray): Bitmap? {
+    private data class Section(val virtualSize: Int, val virtualAddress: Int, val rawSize: Int, val rawPointer: Int)
+
+    private data class ParsedHeaders(val rsrcRva: Int, val sections: List<Section>)
+
+    private fun parseHeaders(bytes: ByteArray): ParsedHeaders? {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         if (bytes.size < 0x200 || buf.getShort(0) != 0x5A4D.toShort()) return null
         val peOffset = buf.getInt(0x3C)
@@ -42,10 +80,9 @@ object PeIcon {
         if (dirBase + 24 > bytes.size) return null
         val rsrcRva = buf.getInt(dirBase + 16)
         if (rsrcRva == 0) return null
-
         val sectionCount = buf.getShort(coff + 2).toInt() and 0xFFFF
         val sectionOffset = optional + optionalSize
-        data class Section(val virtualSize: Int, val virtualAddress: Int, val rawSize: Int, val rawPointer: Int)
+        if (sectionOffset + sectionCount * 40 > bytes.size) return null
         val sections = List(sectionCount) { index ->
             val at = sectionOffset + index * 40
             Section(
@@ -55,11 +92,30 @@ object PeIcon {
                 rawPointer = buf.getInt(at + 20),
             )
         }
+        return ParsedHeaders(rsrcRva, sections)
+    }
 
-        fun rvaToOffset(rva: Int): Int? = sections.firstOrNull { section ->
-            rva >= section.virtualAddress &&
-                rva < section.virtualAddress + maxOf(section.virtualSize, section.rawSize)
-        }?.let { it.rawPointer + (rva - it.virtualAddress) }
+    private fun decode(bytes: ByteArray): Bitmap? {
+        val parsed = parseHeaders(bytes) ?: return null
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val peOffset = buf.getInt(0x3C)
+        val coff = peOffset + 4
+        val optionalSize = buf.getShort(coff + 16).toInt() and 0xFFFF
+        val optional = coff + 20
+        return decodeResources(parsed.rsrcRva, bytes) { rva ->
+            parsed.sections.firstOrNull { section ->
+                rva >= section.virtualAddress &&
+                    rva < section.virtualAddress + maxOf(section.virtualSize, section.rawSize)
+            }?.let { it.rawPointer + (rva - it.virtualAddress) }
+        }
+    }
+
+    private fun decodeResources(
+        rsrcRva: Int,
+        bytes: ByteArray,
+        rvaToOffset: (Int) -> Int?,
+    ): Bitmap? {
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
 
         // Resource directory entry: (id, dataOffset with subdirectory flag).
         fun dirEntries(dirRva: Int): List<Pair<Int, Int>> {
@@ -135,6 +191,7 @@ object PeIcon {
         if (width <= 0 || height == 0 || planes == 0) return null
         height = kotlin.math.abs(height) / 2
         if (height <= 0 || bpp != 32 && bpp != 24) return null
+        if (width > 4096 || height > 4096 || width.toLong() * height.toLong() > 16_777_216L) return null
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val bytesPerPixel = bpp / 8
         val rowBytes = width * bytesPerPixel
@@ -155,4 +212,10 @@ object PeIcon {
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
         return bitmap
     }
+
+    /** Header + section table window read from the head of the exe. */
+    private const val MAX_HEAD_BYTES = 4 * 1024 * 1024
+
+    /** Upper bound for the in-memory `.rsrc` section (icons are small). */
+    private const val MAX_RESOURCE_BYTES = 64 * 1024 * 1024
 }

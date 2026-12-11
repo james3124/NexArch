@@ -4,7 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 
 import dev.nexarch.data.extract.RelocateEngine
+import dev.nexarch.domain.import.ImportCandidate
+import dev.nexarch.domain.import.ImportPlanner
 import dev.nexarch.domain.library.LibraryRepository
+import dev.nexarch.domain.library.RelinkAssessment
 import dev.nexarch.domain.model.Game
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,15 +28,37 @@ sealed interface RelocateUiState {
     data class AwaitingDeleteConfirm(val newFolder: File, val oldFolder: File) : RelocateUiState
 }
 
+/** Re-link flow state (plan §8.9): hash-match one-tap confirm,
+ *  mismatch needs an explicit choice, BROKEN picks an exe in place. */
+sealed interface RelinkUiState {
+    data object Idle : RelinkUiState
+    data class AwaitingMatch(val folder: File, val exeRelPath: String) : RelinkUiState
+    data class AwaitingMismatch(
+        val folder: File,
+        val exeRelPath: String,
+        val storedExeRelPath: String,
+    ) : RelinkUiState
+    data class NoExecutable(val folder: File) : RelinkUiState
+    data class ChooseExe(val folder: File, val candidates: List<ImportCandidate>) : RelinkUiState
+}
+
 /** Details screen state (plan §7.2). */
 class GameDetailsViewModel(private val repo: LibraryRepository) : ViewModel() {
 
     private val _game = MutableStateFlow<Game?>(null)
     val game: StateFlow<Game?> = _game
 
+    private val _sessionCount = MutableStateFlow(0)
+    val sessionCount: StateFlow<Int> = _sessionCount
+
     fun load(id: String) {
         viewModelScope.launch {
+            // Details-open recheck (§2.2.1): folder/exe stat sweep so
+            // Missing/Broken banners are current, not last launch's.
+            runCatching { repo.refreshStates() }
             _game.value = repo.game(id)
+            _sessionCount.value = runCatching { repo.sessionsForGame(id).size }
+                .getOrDefault(0)
         }
     }
 
@@ -99,11 +124,67 @@ class GameDetailsViewModel(private val repo: LibraryRepository) : ViewModel() {
     val relocateState: StateFlow<RelocateUiState> = _relocateState
     private val relocateCancelled = AtomicBoolean(false)
 
-    /** Re-point this game at a moved folder (plan §8.9). */
+    private val _relinkState = MutableStateFlow<RelinkUiState>(RelinkUiState.Idle)
+    val relinkState: StateFlow<RelinkUiState> = _relinkState
+
+    /** Folder picked for re-link: assess by exe hash first (§8.9) —
+     *  a match is one tap, a mismatch needs explicit confirmation. */
     fun relink(path: String) {
         val current = _game.value ?: return
+        val folder = File(path)
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { repo.relinkGame(current.id, File(path)) }
+            when (val assessment = withContext(Dispatchers.IO) {
+                repo.relinkCheck(current.id, folder)
+            }) {
+                is RelinkAssessment.Matched ->
+                    _relinkState.value = RelinkUiState.AwaitingMatch(folder, assessment.exeRelPath)
+                is RelinkAssessment.Mismatch ->
+                    _relinkState.value = RelinkUiState.AwaitingMismatch(
+                        folder, assessment.exeRelPath, assessment.storedExeRelPath,
+                    )
+                RelinkAssessment.NoExecutable ->
+                    _relinkState.value = RelinkUiState.NoExecutable(folder)
+                RelinkAssessment.UnknownGame ->
+                    _relinkState.value = RelinkUiState.Idle
+            }
+        }
+    }
+
+    fun confirmRelink() {
+        val current = _game.value ?: return
+        val (folder, rel) = when (val state = _relinkState.value) {
+            is RelinkUiState.AwaitingMatch -> state.folder to state.exeRelPath
+            is RelinkUiState.AwaitingMismatch -> state.folder to state.exeRelPath
+            else -> return
+        }
+        _relinkState.value = RelinkUiState.Idle
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.relinkGame(current.id, folder, rel) }
+            load(current.id)
+        }
+    }
+
+    fun cancelRelink() {
+        _relinkState.value = RelinkUiState.Idle
+    }
+
+    /** BROKEN entry: list the folder's executables to choose from (§7.2). */
+    fun chooseExecutable() {
+        val current = _game.value ?: return
+        val folder = File(current.folderPath)
+        viewModelScope.launch {
+            val candidates = withContext(Dispatchers.IO) {
+                ImportPlanner.planFolder(folder).candidates
+            }
+            _relinkState.value = RelinkUiState.ChooseExe(folder, candidates)
+        }
+    }
+
+    fun relinkToExe(folder: File, exeRelPath: String) {
+        val current = _game.value ?: return
+        _relinkState.value = RelinkUiState.Idle
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.relinkGame(current.id, folder, exeRelPath) }
             load(current.id)
         }
     }
@@ -126,6 +207,10 @@ class GameDetailsViewModel(private val repo: LibraryRepository) : ViewModel() {
                         RelocateUiState.AwaitingDeleteConfirm(dest, oldFolder)
                     load(current.id)
                 } else {
+                    // Hash verify failed: remove the orphan copy so
+                    // the entry keeps pointing at the intact original
+                    // with no stray duplicate folder left behind (§8.7).
+                    runCatching { dest.deleteRecursively() }
                     _relocateState.value = RelocateUiState.Failed(
                         "The moved files didn't verify against the library record. Nothing was changed.",
                     )

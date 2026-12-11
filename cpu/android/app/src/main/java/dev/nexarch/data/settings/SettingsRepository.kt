@@ -24,7 +24,12 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
  * write path used by the settings screens.
  */
 class SettingsRepository(context: Context) {
-    private val store = context.applicationContext.dataStore
+    private val appContext = context.applicationContext
+    private val store = appContext.dataStore
+
+    /** Live all-files-access truth (plan §14.2: re-checked on resume,
+     *  never assumed from the cached flag alone). */
+    fun hasAllFilesAccessNow(): Boolean = dev.nexarch.util.Paths.hasAllFilesAccess(appContext)
 
     val onboardingDone: Flow<Boolean> =
         store.data.map { it[KEY_ONBOARDING_DONE] ?: false }
@@ -64,6 +69,7 @@ class SettingsRepository(context: Context) {
             } ?: InputMode.Direct,
             gamepadEnabled = prefs[KEY_GAMEPAD_ENABLED] ?: true,
             audioEnabled = prefs[KEY_AUDIO_ENABLED] ?: true,
+            audioVolume = prefs[KEY_AUDIO_VOLUME] ?: 1.0f,
             audioLatencyClass = prefs[KEY_AUDIO_LATENCY]?.let { name ->
                 runCatching { LatencyClass.valueOf(name) }.getOrDefault(LatencyClass.Balanced)
             } ?: LatencyClass.Balanced,
@@ -96,6 +102,7 @@ class SettingsRepository(context: Context) {
             prefs[KEY_INPUT_MODE] = next.inputModeDefault.name
             prefs[KEY_GAMEPAD_ENABLED] = next.gamepadEnabled
             prefs[KEY_AUDIO_ENABLED] = next.audioEnabled
+            prefs[KEY_AUDIO_VOLUME] = next.audioVolume
             prefs[KEY_AUDIO_LATENCY] = next.audioLatencyClass.name
             prefs[KEY_HUD_DEFAULT] = next.hudDefault
             prefs[KEY_HUD_REFRESH_MS] = next.hudRefreshMs
@@ -119,6 +126,43 @@ class SettingsRepository(context: Context) {
         store.edit { it[KEY_STORAGE_GRANTED] = granted }
     }
 
+    /**
+     * Recently opened/run executables (plan §9.3): last 90 days,
+     * newest first, capped at 50. Vanished files are pruned lazily
+     * by readers (the browser checks existence on display).
+     */
+    val recentExes: Flow<List<RecentExe>> =
+        store.data.map { prefs ->
+            val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
+            prefs[KEY_RECENT_EXES].orEmpty().mapNotNull { entry ->
+                val sep = entry.lastIndexOf('|')
+                if (sep <= 0) null
+                else {
+                    val at = entry.substring(0, sep).toLongOrNull() ?: return@mapNotNull null
+                    RecentExe(path = entry.substring(sep + 1), openedAt = at)
+                }
+            }.filter { it.openedAt >= cutoff }
+                .distinctBy { it.path }
+                .sortedByDescending { it.openedAt }
+                .take(MAX_RECENTS)
+        }
+
+    suspend fun recordRecentExe(path: String) {
+        if (path.isBlank()) return
+        val now = System.currentTimeMillis()
+        val cutoff = now - RECENT_WINDOW_MS
+        store.edit { prefs ->
+            val kept = prefs[KEY_RECENT_EXES].orEmpty().mapNotNull { entry ->
+                val sep = entry.lastIndexOf('|')
+                if (sep <= 0) null else entry.substring(sep + 1) to
+                    (entry.substring(0, sep).toLongOrNull() ?: 0L)
+            }.filter { it.second >= cutoff && it.first != path }
+                .sortedByDescending { it.second }
+                .take(MAX_RECENTS - 1)
+            prefs[KEY_RECENT_EXES] = (listOf("$now|$path") + kept.map { "${it.second}|${it.first}" }).toSet()
+        }
+    }
+
     companion object {
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         private val KEY_STORAGE_GRANTED = booleanPreferencesKey("storage_access_granted")
@@ -140,5 +184,13 @@ class SettingsRepository(context: Context) {
         private val KEY_AUTO_COVER = booleanPreferencesKey("auto_cover_from_first_frame")
         private val KEY_CONFIRM_DELETE = booleanPreferencesKey("confirm_before_delete_files")
         private val KEY_LIBRARY_ROOTS = stringSetPreferencesKey("library_roots")
+        private val KEY_AUDIO_VOLUME = floatPreferencesKey("audio_volume")
+        private val KEY_RECENT_EXES = stringSetPreferencesKey("recent_exes")
+
+        private const val MAX_RECENTS = 50
+        private const val RECENT_WINDOW_MS = 90L * 86_400_000L
     }
 }
+
+/** One browser-opened executable (plan §9.3). */
+data class RecentExe(val path: String, val openedAt: Long)

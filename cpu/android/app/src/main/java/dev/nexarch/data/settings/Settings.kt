@@ -22,6 +22,8 @@ data class Settings(
     val inputModeDefault: InputMode = InputMode.Direct,
     val gamepadEnabled: Boolean = true,
     val audioEnabled: Boolean = true,
+    /** Master output volume 0..1 applied to the AudioTrack (§7.7). */
+    val audioVolume: Float = 1.0f,
     val audioLatencyClass: LatencyClass = LatencyClass.Balanced,
     val hudDefault: Boolean = false,
     val hudRefreshMs: Int = 250,
@@ -37,7 +39,11 @@ data class Settings(
 ) {
     fun sanitized(): Settings = copy(
         defaultStepBudget = defaultStepBudget.coerceIn(1_000, 500_000),
-        resolutionScale = resolutionScale.coerceIn(0.25f, 1.0f),
+        // §15.1: resolution scale moves in 0.05 steps.
+        resolutionScale = (resolutionScale.coerceIn(0.25f, 1.0f) * 20).let {
+            (kotlin.math.round(it) / 20f).coerceIn(0.25f, 1.0f)
+        },
+        audioVolume = audioVolume.coerceIn(0f, 1f),
         hudRefreshMs = hudRefreshMs.coerceIn(100, 1_000),
         logKeepDays = logKeepDays.coerceIn(1, 365),
         confirmBeforeDeleteFiles = true,

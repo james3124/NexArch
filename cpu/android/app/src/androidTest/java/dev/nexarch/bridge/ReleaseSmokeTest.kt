@@ -19,7 +19,7 @@ class ReleaseSmokeTest {
 
     @Test
     fun telemetryReturnsFiveValues() {
-        assertEquals(5, NexBridge.nativeTelemetry().size)
+        assertEquals(6, NexBridge.nativeTelemetry().size)
     }
 
     @Test

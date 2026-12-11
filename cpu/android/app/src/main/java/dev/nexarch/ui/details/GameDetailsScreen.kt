@@ -7,10 +7,13 @@ import dev.nexarch.ui.viewModelFactory
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -32,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -118,10 +122,14 @@ fun GameDetailsScreen(
             )
             return@Scaffold
         }
+        Box(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .fillMaxWidth()
+                .widthIn(max = Dimens.maxContentWidth)
                 .padding(Dimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
         ) {
@@ -137,10 +145,10 @@ fun GameDetailsScreen(
             cover?.let { bitmap ->
                 Image(
                     bitmap = bitmap.asImageBitmap(),
-                    contentDescription = null,
+                    contentDescription = "${current.title} cover art",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp),
+                        .aspectRatio(16f / 9f),
                     contentScale = ContentScale.Crop,
                 )
             }
@@ -166,13 +174,7 @@ fun GameDetailsScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
-                Button(
-                    onClick = {
-                        navController.navigate(
-                            "browse?pick=true&action=relink&target=${current.id}",
-                        )
-                    },
-                ) {
+                Button(onClick = { viewModel.chooseExecutable() }) {
                     Text("Choose executable…")
                 }
             }
@@ -181,6 +183,15 @@ fun GameDetailsScreen(
             MetadataRow("Engine", current.engineKind.label)
             MetadataRow("Size", formatBytes(current.sizeBytes))
             MetadataRow("Profile", current.presetName)
+            MetadataRow(
+                "Last played",
+                current.lastPlayedAt?.let { millis ->
+                    java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US)
+                        .format(java.util.Date(millis))
+                } ?: "Never",
+            )
+            val sessionCount by viewModel.sessionCount.collectAsState()
+            MetadataRow("Sessions", sessionCount.toString())
             MetadataRow("State", current.state.label)
             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm)) {
                 Button(
@@ -210,6 +221,7 @@ fun GameDetailsScreen(
                     Text("Remove from library")
                 }
             }
+        }
         }
     }
 
@@ -321,6 +333,81 @@ fun GameDetailsScreen(
             },
         )
         RelocateUiState.Idle -> Unit
+    }
+
+    // Re-link dialogs (§8.9): the picked folder is hash-checked in
+    // the ViewModel before anything is committed.
+    val relinkState by viewModel.relinkState.collectAsState()
+    when (val relink = relinkState) {
+        is RelinkUiState.AwaitingMatch -> AlertDialog(
+            onDismissRequest = { viewModel.cancelRelink() },
+            title = { Text("Found your game") },
+            text = {
+                Text("The executable in ${relink.folder.name} matches this library entry. Re-link it there?")
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmRelink() }) { Text("Re-link") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelRelink() }) { Text("Cancel") }
+            },
+        )
+        is RelinkUiState.AwaitingMismatch -> AlertDialog(
+            onDismissRequest = { viewModel.cancelRelink() },
+            title = { Text("Different executable") },
+            text = {
+                Text(
+                    "That folder's executable (${relink.exeRelPath}) is not the " +
+                        "recorded game (${relink.storedExeRelPath}). Link it anyway? " +
+                        "Your profile and cover carry over.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmRelink() }) { Text("Link anyway") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelRelink() }) { Text("Cancel") }
+            },
+        )
+        is RelinkUiState.NoExecutable -> AlertDialog(
+            onDismissRequest = { viewModel.cancelRelink() },
+            title = { Text("No executable found") },
+            text = {
+                Text("No Windows executable was found in ${relink.folder.path}. Pick the folder that contains the game's .exe.")
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.cancelRelink() }) { Text("OK") }
+            },
+        )
+        is RelinkUiState.ChooseExe -> AlertDialog(
+            onDismissRequest = { viewModel.cancelRelink() },
+            title = { Text("Choose executable") },
+            text = {
+                if (relink.candidates.isEmpty()) {
+                    Text("No executables found in this folder.")
+                } else {
+                    Column {
+                        relink.candidates.forEach { candidate ->
+                            TextButton(
+                                onClick = {
+                                    viewModel.relinkToExe(relink.folder, candidate.relPath)
+                                },
+                            ) {
+                                Text(
+                                    candidate.relPath +
+                                        (candidate.pe?.productName?.let { " — $it" } ?: ""),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelRelink() }) { Text("Cancel") }
+            },
+        )
+        RelinkUiState.Idle -> Unit
     }
 }
 

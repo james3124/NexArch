@@ -5,7 +5,8 @@
 //! it input, runs a bounded translation budget and presents one CPU frame.
 //!
 //! On Android the same session is owned by a dedicated render thread behind
-//! JNI entry points for `dev.nexarch.NexView`. The UI thread only signals the
+//! JNI entry points for `dev.nexarch.bridge.NexBridge` (the Kotlin facade;
+//! the retired `dev.nexarch.NexView` exports are gone). The UI thread only signals the
 //! thread and pushes input; `nativeDestroy` joins before returning so surface
 //! teardown cannot race a locked buffer.
 

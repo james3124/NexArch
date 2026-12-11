@@ -100,15 +100,18 @@ class DiagnosticsStore(
             candidates.sortedByDescending { it.lastModified() }.forEach { file ->
                 if (logBytes >= MAX_LOG_BYTES) return@forEach
                 zip.putNextEntry(ZipEntry("logs/${file.name}"))
-                file.inputStream().use { input ->
+                // Keep the TAIL of an oversized log (§16.4): the end
+                // of a failed session is where the evidence is; the
+                // head is startup noise.
+                val budget = MAX_LOG_BYTES - logBytes
+                val length = file.length()
+                val startAt = if (length > budget) length - budget else 0L
+                java.io.RandomAccessFile(file, "r").use { raf ->
+                    raf.seek(startAt)
                     val buffer = ByteArray(64 * 1024)
-                    var remaining = MAX_LOG_BYTES - logBytes
+                    var remaining = length - startAt
                     while (remaining > 0) {
-                        val read = input.read(
-                            buffer,
-                            0,
-                            minOf(buffer.size.toLong(), remaining).toInt(),
-                        )
+                        val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                         if (read <= 0) break
                         zip.write(buffer, 0, read)
                         remaining -= read
@@ -128,8 +131,6 @@ class DiagnosticsStore(
         }
         return outFile
     }
-
-    private fun deviceInfo(): String = deviceInfoProvider()
 
     companion object {
         private const val MAX_LOG_BYTES = 10L * 1024 * 1024
@@ -151,7 +152,7 @@ class DiagnosticsStore(
             }.getOrNull() ?: "unknown"}
                 engine: ${runCatching {
                 dev.nexarch.bridge.NexBridge.nativeEngineVersion()
-            }.getOrDefault("unavailable")}
+            }.getOrNull() ?: "unavailable"}
                 """.trimIndent() + "\n"
         }
 

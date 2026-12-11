@@ -39,9 +39,10 @@ object NexBridge {
 
     // --- content / errors ---------------------------------------------
     /** Latest presented frame as `[width][height]`-prefixed RGBA
-     *  bytes, or an empty array when readback is unavailable. */
+     *  bytes; null when no session exists or readback failed,
+     *  empty when nothing has been presented yet (Rust-side). */
     @JvmStatic
-    external fun nativeCaptureFrame(maxWidth: Int, maxHeight: Int): ByteArray
+    external fun nativeCaptureFrame(maxWidth: Int, maxHeight: Int): ByteArray?
 
     @JvmStatic
     external fun nativeLastError(): Int // codes: plan Appendix A.2
@@ -96,15 +97,15 @@ object NexBridge {
     @JvmStatic
     external fun nativeClearEnv()
 
-    /** Bridge/engine version string for diagnostics. */
+    /** Bridge/engine version string for diagnostics; null on failure. */
     @JvmStatic
-    external fun nativeEngineVersion(): String
+    external fun nativeEngineVersion(): String?
 
-    /** `[steps, apiCalls, framesPresented, presented(0/1), sessionMs]` */
+    /** `[steps, apiCalls, framesPresented, presented(0/1), sessionMs, destroyMs]` */
     @JvmStatic
     external fun nativeTelemetry(): IntArray
 
-    /** Pops up to [maxBytes] of buffered engine log text. */
+    /** Pops up to [maxBytes] of buffered engine log text; null on failure. */
     @JvmStatic
-    external fun nativeDrainLog(maxBytes: Int): String
+    external fun nativeDrainLog(maxBytes: Int): String?
 }

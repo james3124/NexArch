@@ -8,14 +8,15 @@ import java.util.zip.ZipFile
  * Turns a source (folder or zip archive) into an [ImportPlan]
  * (plan §8.2). Pure JVM logic over [java.io.File]; the wizard and
  * the extraction service both consume plans, never raw scans.
- * Walks are bounded (depth and entry caps, §8.2); hitting a cap
- * stops the walk and flags the plan [ImportPlan.approximate].
+ * Walks are bounded (depth and entry caps, §8.2) and breadth-first,
+ * so exe detection stays root-biased when a cap kicks in; the plan
+ * is then flagged [ImportPlan.approximate].
  */
 object ImportPlanner {
 
     private const val MAX_WALK_ENTRIES = 50_000
     private const val MAX_DEPTH = 12
-    private const val MAX_EXE_DEPTH = 3
+    private const val MAX_EXE_DEPTH = 6
     private const val MAX_INSPECTED = 32
 
     fun planFolder(folder: File): ImportPlan {
@@ -35,8 +36,12 @@ object ImportPlanner {
 
         var totalBytes = 0L
         var fileCount = 0
+        var entryCount = 0
         var approximate = false
         val exeFiles = mutableListOf<File>()
+        // Breadth-first: shallow entries are visited first, so when
+        // the entry cap kicks in the exe detection sample is already
+        // root-biased (§8.2) instead of an arbitrary deep cutoff.
         val stack = ArrayDeque<Pair<File, Int>>()
         stack.addLast(folder to 0)
         var stop = false
@@ -46,7 +51,8 @@ object ImportPlanner {
                 ?.sortedBy { it.name.lowercase() }
                 ?: continue
             for (child in children) {
-                if (fileCount >= MAX_WALK_ENTRIES) {
+                entryCount++
+                if (entryCount > MAX_WALK_ENTRIES) {
                     approximate = true
                     stop = true
                     break
@@ -96,11 +102,30 @@ object ImportPlanner {
         if (approximate) {
             warnings += "Very large folder: totals are approximate."
         }
+        val rootExeCount = candidates.count { relativeDepth(it.relPath) == 1 }
+        if (rootExeCount > 1) {
+            warnings += "Several executables at the folder root — check the suggested one runs the game."
+        }
+        val suggestedStem = suggested?.file?.nameWithoutExtension?.lowercase().orEmpty()
+        val helperStems = listOf("unins", "setup", "install", "vcredist", "dxsetup", "uninstall")
+        if (suggested != null && helperStems.any { suggestedStem.startsWith(it) }) {
+            warnings += "Selected executable looks like an installer or helper."
+        }
 
         val detection = EngineDetector.detect(folder)
-        val title = suggested?.pe?.productName
-            ?: suggested?.pe?.fileDescription
-            ?: folder.name.ifBlank { "Game" }
+        if (detection.kind == EngineKind.UNITY &&
+            !File(folder, "UnityPlayer.dll").isFile
+        ) {
+            warnings += "UnityPlayer.dll not found at the root — this may not start."
+        }
+        // Title chain (§8.8): PE ProductName → FileDescription →
+        // folder name (de-spaced) → exe stem.
+        val folderLabel = folder.name.replace('_', ' ').trim()
+        val title = suggested?.pe?.productName?.takeIf { it.isNotBlank() }
+            ?: suggested?.pe?.fileDescription?.takeIf { it.isNotBlank() }
+            ?: folderLabel.takeIf { it.isNotBlank() }
+            ?: suggested?.file?.nameWithoutExtension?.takeIf { it.isNotBlank() }
+            ?: "Game"
 
         return ImportPlan(
             sourceFolder = folder,

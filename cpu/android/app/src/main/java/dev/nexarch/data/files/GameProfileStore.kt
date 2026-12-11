@@ -41,8 +41,17 @@ class GameProfileStore {
         val target = profileFile(folder)
         val tmp = File(dir, "$PROFILE_FILE.tmp")
         tmp.writeText(profile.sanitized().toJson().toString(2))
-        tmp.renameTo(target)
+        if (!tmp.renameTo(target)) {
+            // Cross-device temp/target shouldn't happen inside one
+            // sidecar; fall back to a direct write rather than losing
+            // the profile silently.
+            target.writeText(tmp.readText())
+            tmp.delete()
+        }
     }
+
+    /** `.nexarch/logs/` for session logs (created lazily, §10.3). */
+    fun logsDir(folder: File): File = File(sidecarDir(folder), "logs").apply { mkdirs() }
 
     companion object {
         const val SIDECAR_DIR = ".nexarch"

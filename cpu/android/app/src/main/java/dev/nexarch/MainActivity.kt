@@ -24,6 +24,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         handleOpenIntent(intent)
         setContent {
             NexArchTheme {
@@ -36,6 +40,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleOpenIntent(intent)
+    }
+
+    override fun onDestroy() {
+        // Clean, user-initiated exit: the previous run did not die
+        // uncleanly (§16.5), so don't greet the next launch with a
+        // recovery dialog.
+        if (isFinishing) {
+            (application as? NexArchApplication)?.clearCrashMarker()
+        }
+        super.onDestroy()
     }
 
     private fun handleOpenIntent(intent: Intent?) {
@@ -56,6 +70,14 @@ class MainActivity : ComponentActivity() {
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         PlayInputRouter.motionHandler?.invoke(event)
         return super.onGenericMotionEvent(event)
+    }
+
+    override fun onMultiWindowModeChanged(
+        isInMultiWindowMode: Boolean,
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        PlayInputRouter.multiWindowHandler?.invoke(isInMultiWindowMode)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

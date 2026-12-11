@@ -42,10 +42,13 @@ data class SessionParams(
  */
 object LaunchFactory {
 
+    private val ENV_KEY_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+
     /** Full-profile overload (M3): preset, custom step budget,
      *  resolution scale, args, and env all come from the profile.
      *  Global settings contribute env defaults (profile wins) and
-     *  the log level. */
+     *  the log level. Env keys are re-validated defensively here
+     *  (§2.2.2) even though editors validate at save time. */
     fun build(
         game: Game,
         profile: GameProfile,
@@ -56,7 +59,7 @@ object LaunchFactory {
             game = game,
             preset = profile.preset,
             args = profile.args,
-            env = globalEnv + profile.env,
+            env = (globalEnv + profile.env).filterKeys { ENV_KEY_REGEX.matches(it) },
             resolutionScale = profile.resolutionScale,
         ).copy(stepBudget = profile.stepBudget, logLevel = logLevel)
 
@@ -67,8 +70,12 @@ object LaunchFactory {
         env: Map<String, String> = emptyMap(),
         resolutionScale: Float = 1.0f,
     ): SessionParams {
-        val dir = File(game.folderPath)
-        val exePath = File(dir, game.exeRelPath).absolutePath
+        val dir = File(game.folderPath).let {
+            runCatching { it.canonicalFile }.getOrDefault(it)
+        }
+        val exePath = File(dir, game.exeRelPath).let {
+            runCatching { it.canonicalFile }.getOrDefault(it)
+        }.absolutePath
         fun expand(raw: String): String = raw
             .replace("%EXE%", exePath)
             .replace("%DIR%", dir.absolutePath)
@@ -77,7 +84,7 @@ object LaunchFactory {
             workdir = dir.absolutePath,
             title = game.title,
             args = args.map(::expand),
-            env = env,
+            env = env.filterKeys { ENV_KEY_REGEX.matches(it) },
             presetCode = preset.code,
             stepBudget = preset.stepsPerFrame,
             resolutionScale = resolutionScale,

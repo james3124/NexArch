@@ -17,6 +17,7 @@ private val DarkScheme = darkColorScheme(
     onSurfaceVariant = ShellOnSurfaceVariantDark,
     primary = ShellAccentDark,
     onPrimary = ShellBackgroundDark,
+    tertiary = ShellOkDark,
     error = ShellErrorDark,
     onError = ShellSurfaceDark,
 )
@@ -30,6 +31,7 @@ private val LightScheme = lightColorScheme(
     onSurfaceVariant = ShellOnSurfaceVariantLight,
     primary = ShellAccentLight,
     onPrimary = ShellSurfaceLight,
+    tertiary = ShellOkLight,
     error = ShellErrorLight,
     onError = ShellSurfaceLight,
 )

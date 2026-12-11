@@ -14,6 +14,8 @@ data class PeInfo(
     val subsystem: Int,
     val productName: String?,
     val fileDescription: String?,
+    /** Export directory present (plan §4.3 header readout). */
+    val hasExports: Boolean = false,
 )
 
 /**
@@ -24,14 +26,62 @@ data class PeInfo(
 object PeInspector {
 
     fun inspect(file: File): PeInfo? {
-        val bytes = runCatching {
-            if (file.length() > MAX_VERSION_SCAN_BYTES) {
-                file.inputStream().use { it.readBytes(MAX_VERSION_SCAN_BYTES.toInt()) }
-            } else {
-                file.readBytes()
+        // Headers live at the head of the file; version strings live
+        // in .rsrc, often near EOF in large exes. Read the head for
+        // machine/subsystem/exports, then seek to the .rsrc section
+        // (bounded) for the version scan — never the whole file.
+        val head = runCatching {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val size = minOf(raf.length(), MAX_HEAD_BYTES).toInt()
+                if (size <= 0) return@use null
+                ByteArray(size).also { raf.readFully(it) }
             }
         }.getOrNull() ?: return null
-        return inspect(bytes)
+        val base = inspect(head) ?: return null
+        if (base.productName != null && base.fileDescription != null) return base
+        val resourceBytes = runCatching { readResourceSection(file, head) }.getOrNull()
+            ?: return base
+        return base.copy(
+            productName = base.productName ?: findVersionString(resourceBytes, "ProductName"),
+            fileDescription = base.fileDescription
+                ?: findVersionString(resourceBytes, "FileDescription"),
+        )
+    }
+
+    private fun readResourceSection(file: File, head: ByteArray): ByteArray? {
+        val buffer = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+        val peOffset = buffer.getInt(0x3C)
+        val coff = peOffset + 4
+        val optionalSize = buffer.getShort(coff + 16).toInt() and 0xFFFF
+        val optional = coff + 20
+        val magic = buffer.getShort(optional).toInt() and 0xFFFF
+        val dirBase = optional + if (magic == 0x20B) 112 else 96
+        if (dirBase + 24 > head.size) return null
+        val rsrcRva = buffer.getInt(dirBase + 16)
+        if (rsrcRva == 0) return null
+        val sectionCount = buffer.getShort(coff + 2).toInt() and 0xFFFF
+        val sectionOffset = optional + optionalSize
+        for (index in 0 until sectionCount) {
+            val at = sectionOffset + index * 40
+            if (at + 40 > head.size) return null
+            val virtualSize = buffer.getInt(at + 8)
+            val virtualAddress = buffer.getInt(at + 12)
+            val rawSize = buffer.getInt(at + 16)
+            val rawPointer = buffer.getInt(at + 20)
+            if (rsrcRva >= virtualAddress &&
+                rsrcRva < virtualAddress + maxOf(virtualSize, rawSize) &&
+                rawSize in 1..MAX_RESOURCE_SCAN_BYTES
+            ) {
+                return java.io.RandomAccessFile(file, "r").use { raf ->
+                    if (rawPointer.toLong() + rawSize > raf.length()) return@use null
+                    ByteArray(rawSize).also {
+                        raf.seek(rawPointer.toLong())
+                        raf.readFully(it)
+                    }
+                }
+            }
+        }
+        return null
     }
 
     fun inspect(bytes: ByteArray): PeInfo? {
@@ -59,12 +109,21 @@ object PeInspector {
         } else {
             0
         }
+        // Data directories: entry 0 = exports, entry 2 = resources.
+        val magic = if (optional + 2 <= bytes.size) {
+            buffer.getShort(optional).toInt() and 0xFFFF
+        } else {
+            0
+        }
+        val dirBase = optional + if (magic == 0x20B) 112 else 96
+        val hasExports = dirBase + 8 <= bytes.size && buffer.getInt(dirBase) != 0
         return PeInfo(
             machine = machine,
             isDll = characteristics and 0x2000 != 0,
             subsystem = subsystem,
             productName = findVersionString(bytes, "ProductName"),
             fileDescription = findVersionString(bytes, "FileDescription"),
+            hasExports = hasExports,
         )
     }
 
@@ -110,5 +169,6 @@ object PeInspector {
         return -1
     }
 
-    private const val MAX_VERSION_SCAN_BYTES = 32L * 1024 * 1024
+    private const val MAX_RESOURCE_SCAN_BYTES = 32 * 1024 * 1024
+    private const val MAX_HEAD_BYTES = 4L * 1024 * 1024
 }

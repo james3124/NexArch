@@ -9,7 +9,9 @@ import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +37,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
@@ -62,6 +65,7 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedGameId by remember(gameId) { mutableStateOf(gameId) }
+    var userPicked by remember { mutableStateOf(false) }
     var selectedSession by remember { mutableStateOf<PlaySession?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -79,6 +83,14 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
         }
     }
     val selectedGame = games.firstOrNull { it.id == selectedGameId }
+
+    // Default the selector to the last-played game (§7.8) once the
+    // library loads, unless the caller passed a game or the user picked.
+    LaunchedEffect(games) {
+        if (gameId == null && !userPicked && selectedGameId == null && games.isNotEmpty()) {
+            selectedGameId = games.maxByOrNull { it.lastPlayedAt ?: 0L }?.id
+        }
+    }
 
     val saveDocLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
@@ -133,17 +145,19 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                         },
                     ) { Text("Save") }
                     TextButton(onClick = { exportBundle() }) { Text("Export") }
-                    if (selectedGame != null) {
-                        TextButton(onClick = { confirmClear = true }) { Text("Clear logs") }
-                    }
+                    TextButton(onClick = { confirmClear = true }) { Text("Clear logs") }
                 },
             )
         },
     ) { padding ->
+        Box(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .fillMaxWidth()
+                .widthIn(max = Dimens.maxContentWidth)
                 .padding(horizontal = Dimens.screenPadding),
         ) {
             if (games.isNotEmpty()) {
@@ -155,12 +169,12 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                     horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm),
                 ) {
                     Button(
-                        onClick = { selectedGameId = null },
+                        onClick = { userPicked = true; selectedGameId = null },
                         enabled = selectedGameId != null,
                     ) { Text("All games") }
                     games.forEach { game ->
                         Button(
-                            onClick = { selectedGameId = game.id },
+                            onClick = { userPicked = true; selectedGameId = game.id },
                             enabled = selectedGameId != game.id,
                         ) { Text(game.title) }
                     }
@@ -200,6 +214,7 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                 }
             }
         }
+        }
     }
 
     selectedSession?.let { session ->
@@ -211,19 +226,36 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
         )
     }
 
-    if (confirmClear && selectedGame != null) {
+    if (confirmClear) {
+        val clearAll = selectedGame == null
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear logs for this game?") },
-            text = { Text("All session logs in the game's .nexarch folder will be deleted.") },
+            title = {
+                Text(if (clearAll) "Clear all logs?" else "Clear logs for this game?")
+            },
+            text = {
+                Text(
+                    if (clearAll) {
+                        "Session logs for every game in your library will be deleted."
+                    } else {
+                        "All session logs in the game's .nexarch folder will be deleted."
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
                         confirmClear = false
-                        val folder = selectedGame.folderPath
+                        val folders = if (clearAll) {
+                            games.map { it.folderPath }
+                        } else {
+                            listOfNotNull(selectedGame?.folderPath)
+                        }
                         scope.launch(Dispatchers.IO) {
-                            File(File(folder, ".nexarch"), "logs")
-                                .listFiles()?.forEach { it.delete() }
+                            folders.forEach { folder ->
+                                File(File(folder, ".nexarch"), "logs")
+                                    .listFiles()?.forEach { it.delete() }
+                            }
                             reloadTick++
                         }
                     },
@@ -283,7 +315,9 @@ private fun SessionDetailDialog(
                             val end = nextChunkStart
                             dialogScope.launch(Dispatchers.IO) {
                                 val (older, start) = readChunkEndingAt(logFile, end)
-                                logText = older + logText
+                                // Cap accumulated text so paging a huge
+                                // log never holds the whole file (§16.2).
+                                logText = (older + logText).takeLast(512 * 1024)
                                 nextChunkStart = start
                                 hasEarlier = start > 0
                             }
@@ -320,6 +354,7 @@ private fun readChunkEndingAt(
 
 private fun failureText(code: Int): String = when (code) {
     FAILURE_PROCESS_DIED -> "App closed unexpectedly during this session"
+    -3 -> "Storage went away mid-game"
     else -> SessionHandle.errorMessage(code)
 }
 
@@ -330,7 +365,10 @@ private fun sessionSummary(session: PlaySession): String {
     } ?: "?"
     val verdict = if (session.presented) "Presented" else "Did not display"
     val exit = session.exitCode?.let { " · exit $it" } ?: ""
-    return "$verdict · $duration$exit"
+    val preset = session.profileSnapshot.substringAfter("preset=", "")
+        .substringBefore(' ').takeIf { it.isNotBlank() }
+    val profileText = preset?.let { " · $it" } ?: ""
+    return "$verdict · $duration$exit · ${session.stepsExecuted} steps$profileText"
 }
 
 private fun formatDate(epochMs: Long): String =

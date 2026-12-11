@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,6 +57,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.nexarch.AppContainer
 import dev.nexarch.R
 import dev.nexarch.bridge.AudioEngine
+import dev.nexarch.bridge.AudioStats
 import dev.nexarch.bridge.GamepadInput
 import dev.nexarch.bridge.LogPump
 import dev.nexarch.bridge.NexBridge
@@ -75,6 +79,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -161,6 +166,7 @@ fun PlayScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaySession(
     container: AppContainer,
@@ -173,27 +179,56 @@ private fun PlaySession(
     val context = LocalContext.current
     val nexView = remember { NexView(context).apply { launchParams = params } }
     var launched by remember { mutableStateOf(false) }
-    var preset by remember { mutableStateOf(ProfilePreset.Medium) }
+    var preset by remember(profile?.preset) {
+        mutableStateOf(profile?.preset ?: ProfilePreset.Medium)
+    }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var lastBridgeError by remember { mutableIntStateOf(0) }
+    var sessionFailureCode by remember { mutableStateOf<Int?>(null) }
+    var audioStats by remember { mutableStateOf(AudioStats.EMPTY) }
+    var stepsPerSecond by remember { mutableLongStateOf(0L) }
+    var audioSuggestion by remember { mutableStateOf<String?>(null) }
+    var showPausedChip by remember { mutableStateOf(false) }
+    var wasPaused by remember { mutableStateOf(false) }
     val sessionId = remember { UUID.randomUUID().toString() }
     var startedAt by remember { mutableLongStateOf(0L) }
     val launchedNow by rememberUpdatedState(launched)
 
+    var telemetry by remember { mutableStateOf(dev.nexarch.bridge.SessionTelemetry.EMPTY) }
+
     fun profileSnapshot(): String {
         val current = profile
-        return if (current == null) {
+        val base = if (current == null) {
             "preset=${preset.label}"
         } else {
             "preset=${current.preset.label} steps=${current.stepBudget} " +
                 "scale=${current.resolutionScale} input=${current.inputMode.name}"
         }
+        // §13.2: audio underruns are recorded on the session row.
+        return "$base audioUnderruns=${audioStats.underruns} " +
+            "audioFramesRead=${audioStats.framesRead} destroyMs=${telemetry.destroyMs}"
+    }
+
+    // Bridge create failures surface as verdict cards (§16.3), never
+    // a silent black surface.
+    LaunchedEffect(nexView) {
+        nexView.onSessionError = { code ->
+            lastBridgeError = code
+            if (errorText == null) {
+                errorText = SessionHandle.errorMessage(code)
+            }
+        }
+    }
+
+    // Touch forwarding only while no overlay captures input (§12.4).
+    LaunchedEffect(menuOpen, editing) {
+        nexView.touchForwardingEnabled = !menuOpen && !editing
     }
 
     val hudDefault by produceState(initialValue = false, container) {
         value = container.settings.current().hudDefault
     }
     var hudOn by remember(hudDefault) { mutableStateOf(hudDefault) }
-    var telemetry by remember { mutableStateOf(dev.nexarch.bridge.SessionTelemetry.EMPTY) }
     var endedText by remember { mutableStateOf<String?>(null) }
     var audioMuted by remember(profile?.audioEnabled) {
         mutableStateOf(profile?.audioEnabled == false)
@@ -222,6 +257,14 @@ private fun PlaySession(
     }
     var menuOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
+    val menuOpenNow by rememberUpdatedState(menuOpen)
+    val editingNow by rememberUpdatedState(editing)
+    LaunchedEffect(showPausedChip) {
+        if (showPausedChip) {
+            delay(2_000)
+            showPausedChip = false
+        }
+    }
     var keyboardShown by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(Offset(400f, 225f)) }
     var imeText by remember { mutableStateOf("") }
@@ -262,14 +305,17 @@ private fun PlaySession(
     DisposableEffect(audioEngine, logPump) {
         onDispose {
             audioEngine.stop()
-            logPump.stop()
             if (launchedNow && startedAt > 0L) {
                 val snapshot = profileSnapshot()
                 val started = startedAt
                 val endGameId = if (ephemeral) null else game?.id
+                val failureOverride = sessionFailureCode
                 // Fire-and-forget on a fresh scope: the composition
                 // scope may already be cancelling during dispose.
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    // Flush/close the log writer before copying it to
+                    // last-session.log (§16.2) — no half-flushed file.
+                    runCatching { logPump.finish() }
                     // Cached telemetry/exit: the bridge session may
                     // already be destroyed by the time dispose runs.
                     val current = telemetry
@@ -286,7 +332,8 @@ private fun PlaySession(
                             stepsExecuted = current.steps,
                             apiCalls = current.apiCalls,
                             profileSnapshot = snapshot,
-                            failureCode = SessionHandle.lastError().takeIf { it != 0 },
+                            failureCode = failureOverride
+                                ?: SessionHandle.lastError().takeIf { it != 0 },
                             ephemeral = ephemeral,
                         ),
                     )
@@ -295,6 +342,12 @@ private fun PlaySession(
                         if (folder != null) {
                             container.diagnosticsStore.markLastSession(folder, started)
                         }
+                    }
+                    runCatching {
+                        dev.nexarch.util.ShellLog.log(
+                            "session",
+                            "destroyMs=${SessionHandle.telemetry().destroyMs}",
+                        )
                     }
                     (context.applicationContext as? dev.nexarch.NexArchApplication)
                         ?.clearCrashMarker()
@@ -315,10 +368,16 @@ private fun PlaySession(
                 Lifecycle.Event.ON_RESUME -> if (launched) {
                     nexView.onResumed()
                     audioEngine.resumeTrack()
+                    if (wasPaused) {
+                        // §7.5 Paused state: brief chip on return.
+                        showPausedChip = true
+                        wasPaused = false
+                    }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     nexView.onPaused()
                     audioEngine.pauseTrack()
+                    if (launchedNow) wasPaused = true
                 }
                 else -> Unit
             }
@@ -333,24 +392,56 @@ private fun PlaySession(
     LaunchedEffect(launched) {
         if (!launched) return@LaunchedEffect
         var lastSteps = -1L
+        var lastStepsAtMs = 0L
         var flatSinceMs = 0L
         var warnedFlat = false
         var warnedNoFrame = false
         var warnedAudio = false
         var lastUnderruns = 0L
+        var storageCheckAtMs = 0L
+        // First verdict wins (§16.3): later watchdogs never overwrite
+        // an earlier, more specific explanation.
+        fun verdict(message: String) {
+            if (errorText == null) errorText = message
+        }
         while (currentCoroutineContext().isActive) {
             delay(settingsForRotation.hudRefreshMs.toLong().coerceIn(100, 1_000))
             val next = SessionHandle.telemetry()
             telemetry = next
+            audioStats = SessionHandle.audioStats()
+            lastBridgeError = SessionHandle.lastError()
+            if (lastStepsAtMs > 0 && next.sessionMs > lastStepsAtMs) {
+                stepsPerSecond =
+                    (next.steps - lastSteps) * 1000 / (next.sessionMs - lastStepsAtMs)
+            }
             val exit = SessionHandle.guestExitCode()
             if (exit >= 0) lastExitCode = exit
             if (exit >= 0 && endedText == null) {
-                endedText = "Game exited (code $exit)."
+                endedText = buildString {
+                    append("Game exited (code $exit).")
+                    audioSuggestion?.let { append(" ").append(it) }
+                }
+            }
+            // Storage-vanished verdict (§16.3): SD ejected / folder
+            // deleted mid-play, checked ~1×/s.
+            val currentGame = game
+            if (currentGame != null && next.sessionMs - storageCheckAtMs > 1_000) {
+                storageCheckAtMs = next.sessionMs
+                val gone = withContext(Dispatchers.IO) {
+                    !File(currentGame.folderPath).isDirectory
+                }
+                if (gone) {
+                    sessionFailureCode = -3
+                    verdict(
+                        "Storage went away mid-game — the game folder is no longer reachable.",
+                    )
+                }
             }
             if (!next.presented && next.sessionMs > 10_000 && !warnedNoFrame) {
-                errorText =
+                verdict(
                     "The game is running but nothing has been drawn yet. " +
-                        "Open Diagnostics after exiting for details."
+                        "Try a different profile if this persists.",
+                )
                 warnedNoFrame = true
             }
             if (next.presented && !coverOffer && !coverDone && !coverExists &&
@@ -361,17 +452,23 @@ private fun PlaySession(
             if (next.steps == lastSteps && next.steps > 0) {
                 if (flatSinceMs == 0L) flatSinceMs = next.sessionMs
                 if (next.sessionMs - flatSinceMs > 5_000 && !warnedFlat) {
-                    errorText = "The game appears stuck (no progress for 5 seconds)."
+                    verdict("The game appears stuck (no progress for 5 seconds).")
                     warnedFlat = true
                 }
             } else {
                 flatSinceMs = 0L
             }
             lastSteps = next.steps
-            val underrunsNow = audioEngine.underruns
+            lastStepsAtMs = next.sessionMs
+            // Sustained underruns (§13.2): bridge counters, verdict
+            // card now, profile suggestion on exit when High.
+            val underrunsNow = audioStats.underruns
             if (underrunsNow - lastUnderruns >= 5 && !warnedAudio) {
-                errorText =
-                    "Audio is stuttering at this quality — a lower profile may run smoother."
+                verdict("Audio is stuttering at this quality.")
+                if (preset == ProfilePreset.High) {
+                    audioSuggestion =
+                        "Quality drops audio fidelity — Medium profile may run smoother."
+                }
                 warnedAudio = true
             }
             lastUnderruns = underrunsNow
@@ -394,9 +491,14 @@ private fun PlaySession(
     LaunchedEffect(launched) {
         if (!launched) return@LaunchedEffect
         while (currentCoroutineContext().isActive) {
-            GamepadInput.flush()
+            // Input forwarding is gated while a menu/editor captures
+            // the screen (§12.4).
+            if (!menuOpenNow && !editingNow) GamepadInput.flush()
             delay(16)
         }
+    }
+    LaunchedEffect(audioEngine, settingsForRotation.audioVolume) {
+        audioEngine.setVolume(settingsForRotation.audioVolume)
     }
     DisposableEffect(launched) {
         val manager = context.getSystemService(
@@ -450,10 +552,24 @@ private fun PlaySession(
         if (launched) nexView.onResumed()
     }
 
+    // Split-screen (§12.4): pause in a multi-window tile instead of
+    // running in a sub-480p window; resume on leaving it.
     DisposableEffect(launched) {
         if (launched) {
+            PlayInputRouter.multiWindowHandler = { inMultiWindow ->
+                if (inMultiWindow) {
+                    nexView.onPaused()
+                    audioEngine.pauseTrack()
+                    showPausedChip = true
+                } else {
+                    nexView.onResumed()
+                    audioEngine.resumeTrack()
+                }
+            }
             PlayInputRouter.keyHandler = { event ->
-                if (GamepadInput.onKey(event)) {
+                if (menuOpenNow || editingNow) {
+                    false
+                } else if (GamepadInput.onKey(event)) {
                     true
                 } else {
                     NexBridge.nativeKey(
@@ -463,11 +579,14 @@ private fun PlaySession(
                     true
                 }
             }
-            PlayInputRouter.motionHandler = { event -> GamepadInput.onMotion(event) }
+            PlayInputRouter.motionHandler = { event ->
+                if (!menuOpenNow && !editingNow) GamepadInput.onMotion(event)
+            }
         }
         onDispose {
             PlayInputRouter.keyHandler = null
             PlayInputRouter.motionHandler = null
+            PlayInputRouter.multiWindowHandler = null
         }
     }
 
@@ -481,7 +600,7 @@ private fun PlaySession(
         } else {
             File(File(context.filesDir, "ephemeral-logs"), "session-$now.log")
         }
-        logPump.start(file)
+        logPump.start(file, "game=${game?.id ?: "ephemeral"} session=$sessionId")
     }
 
     Box(
@@ -497,12 +616,27 @@ private fun PlaySession(
             androidx.compose.foundation.text.BasicTextField(
                 value = imeText,
                 onValueChange = { new ->
-                    val added = if (new.startsWith(imeText)) {
-                        new.substring(imeText.length)
-                    } else {
-                        new
+                    fun backspace(count: Int) {
+                        // PC scan code 0x0E = Backspace (§12.3 soft keys
+                        // are key events, not committed text).
+                        repeat(count) {
+                            NexBridge.nativeKey(0x0E, true)
+                            NexBridge.nativeKey(0x0E, false)
+                        }
                     }
-                    if (added.isNotEmpty()) NexBridge.nativeTextInput(added)
+                    when {
+                        new.startsWith(imeText) -> {
+                            val added = new.substring(imeText.length)
+                            if (added.isNotEmpty()) NexBridge.nativeTextInput(added)
+                        }
+                        imeText.startsWith(new) -> {
+                            backspace(imeText.length - new.length)
+                        }
+                        else -> {
+                            backspace(imeText.length)
+                            if (new.isNotEmpty()) NexBridge.nativeTextInput(new)
+                        }
+                    }
                     imeText = if (new.length > 32) "" else new
                 },
                 modifier = Modifier.size(1.dp).focusRequester(imeFocusRequester),
@@ -513,7 +647,7 @@ private fun PlaySession(
             )
         }
 
-        if (launched && !editing && inputMode == InputMode.Relative) {
+        if (launched && !editing && !menuOpen && inputMode == InputMode.Relative) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -523,10 +657,11 @@ private fun PlaySession(
                             onDragEnd = { sendTouch(1, 0) },
                             onDragCancel = { sendTouch(1, 0) },
                             onDrag = { change, dragAmount ->
+                                val sensitivity = profile?.touchSensitivity ?: 1.5f
                                 cursor = clampCursor(
                                     Offset(
-                                        cursor.x + dragAmount.x * 1.5f,
-                                        cursor.y + dragAmount.y * 1.5f,
+                                        cursor.x + dragAmount.x * sensitivity,
+                                        cursor.y + dragAmount.y * sensitivity,
                                     ),
                                 )
                                 sendTouch(2, 0)
@@ -540,9 +675,12 @@ private fun PlaySession(
                                 sendTouch(0, 0)
                                 sendTouch(1, 0)
                             },
-                            onLongPressStart = { sendTouch(0, 1) },
-                            onLongPressEnd = { sendTouch(1, 1) },
-                            onLongPressCancel = { sendTouch(1, 1) },
+                            // Long-press hold = mouse-down hold on
+                            // pointer 0 (§12.1); two-finger tap below
+                            // remains the right-click on pointer 1.
+                            onLongPressStart = { sendTouch(0, 0) },
+                            onLongPressEnd = { sendTouch(1, 0) },
+                            onLongPressCancel = { sendTouch(1, 0) },
                         )
                     }
                     .pointerInput(launched) {
@@ -562,13 +700,14 @@ private fun PlaySession(
             )
         }
 
-        if (launched && !editing && inputMode == InputMode.Overlay) {
+        if (launched && !editing && !menuOpen && inputMode == InputMode.Overlay) {
             TouchControlsOverlay(
                 layout = touchLayout,
                 onStickActive = { active -> sendTouch(if (active) 0 else 1, 0) },
                 onStickDelta = { dx, dy ->
+                    val sensitivity = profile?.touchSensitivity ?: 1.5f
                     cursor = clampCursor(
-                        Offset(cursor.x + dx * 1.5f, cursor.y + dy * 1.5f),
+                        Offset(cursor.x + dx * sensitivity, cursor.y + dy * sensitivity),
                     )
                     sendTouch(2, 0)
                 },
@@ -605,8 +744,7 @@ private fun PlaySession(
         }
 
         if (menuOpen) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
+            ModalBottomSheet(onDismissRequest = { menuOpen = false }) {
                     Column(
                         Modifier.padding(Dimens.screenPadding),
                         verticalArrangement = Arrangement.spacedBy(Dimens.spacingSm),
@@ -654,23 +792,25 @@ private fun PlaySession(
                                 keyboardShown = !keyboardShown
                             },
                         ) { Text("Keyboard") }
-                        if (inputMode == InputMode.Overlay) {
-                            TextButton(
-                                onClick = {
-                                    menuOpen = false
-                                    editing = true
-                                    nexView.onPaused()
-                                },
-                            ) { Text("Edit touch controls") }
-                        }
-                        if (game != null) {
-                            TextButton(
-                                onClick = {
-                                    menuOpen = false
-                                    navController.navigate("diagnostics?gameId=${game.id}")
-                                },
-                            ) { Text("Diagnostics") }
-                        }
+                        TextButton(
+                            onClick = {
+                                menuOpen = false
+                                inputMode = InputMode.Overlay
+                                editing = true
+                                nexView.onPaused()
+                            },
+                        ) { Text("Edit touch controls") }
+                        TextButton(
+                            onClick = {
+                                menuOpen = false
+                                val diagGameId = game?.takeIf { !ephemeral }?.id
+                                if (diagGameId != null) {
+                                    navController.navigate("diagnostics?gameId=$diagGameId")
+                                } else {
+                                    navController.navigate("diagnostics")
+                                }
+                            },
+                        ) { Text("Diagnostics") }
                         TextButton(
                             onClick = {
                                 if (exitArmed) {
@@ -682,47 +822,134 @@ private fun PlaySession(
                             },
                         ) { Text(if (exitArmed) "Tap again to exit" else "Exit game") }
                     }
-                }
             }
         }
 
-        if (hudOn && launched) {
-            Surface(
+        // Top-left pause/menu button + HUD column (§7.5).
+        if (launched && !menuOpen && !editing) {
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(Dimens.screenPadding),
+                verticalArrangement = Arrangement.spacedBy(Dimens.spacingSm),
+            ) {
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                    TextButton(onClick = { menuOpen = true }) {
+                        androidx.compose.foundation.Image(
+                            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_pause),
+                            contentDescription = "Pause menu",
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(" Menu")
+                    }
+                }
+                if (hudOn) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Column(modifier = Modifier.padding(Dimens.spacingSm)) {
+                            val fps = if (telemetry.sessionMs > 0) {
+                                telemetry.framesPresented * 1000 / telemetry.sessionMs
+                            } else {
+                                0
+                            }
+                            val sessionSeconds = telemetry.sessionMs / 1000
+                            val mm = sessionSeconds / 60
+                            val ss = sessionSeconds % 60
+                            Text("FPS $fps", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Steps/s $stepsPerSecond · Profile ${preset.label}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                "Session %d:%02d".format(mm, ss),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                if (telemetry.presented) "● Presented" else "○ No frame yet",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                "Audio underruns ${audioStats.underruns}" +
+                                    if (audioMuted) " (muted)" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (audioStats.underruns > 0) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (showPausedChip && launched) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = Dimens.spacingLg),
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
-                Column(modifier = Modifier.padding(Dimens.spacingSm)) {
-                    val fps = if (telemetry.sessionMs > 0) {
-                        telemetry.framesPresented * 1000 / telemetry.sessionMs
-                    } else {
-                        0
-                    }
-                    Text("FPS $fps", style = MaterialTheme.typography.bodySmall)
-                    Text("Steps ${telemetry.steps}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Paused",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(
+                        horizontal = Dimens.screenPadding,
+                        vertical = Dimens.spacingSm,
+                    ),
+                )
+            }
+        }
+        if (launched && !telemetry.presented && errorText == null && endedText == null) {
+            // Starting state (§7.5): black surface + spinner until
+            // the first presented frame (or the 10 s watchdog card).
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
                     Text(
-                        if (telemetry.presented) "● Presented" else "○ No frame yet",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "Audio underruns ${audioEngine.underruns}",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Starting ${game?.exeRelPath?.substringAfterLast('/') ?: "game"}…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = Dimens.spacingSm),
                     )
                 }
             }
         }
-        if (launched && !sheetVisible && !menuOpen) {
+        errorText?.takeIf { launched && endedText == null }?.let { message ->
+            // Verdict card (§16.3) with evidence + next action. This
+            // renders regardless of sheet visibility, so watchdogs
+            // firing after the sheet auto-hides are still seen.
             Surface(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(Dimens.screenPadding),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                    .align(Alignment.TopCenter)
+                    .padding(top = Dimens.spacingLg)
+                    .padding(horizontal = Dimens.screenPadding),
+                color = MaterialTheme.colorScheme.surface,
             ) {
-                TextButton(
-                    onClick = { lastInteractionAt = System.currentTimeMillis() },
-                ) {
-                    Text("⋯")
+                Column(modifier = Modifier.padding(Dimens.screenPadding)) {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        "Code $lastBridgeError · Steps ${telemetry.steps} · " +
+                            "Frames ${telemetry.framesPresented} · " +
+                            "${telemetry.sessionMs / 1000}s · API ${telemetry.apiCalls}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm)) {
+                        Button(
+                            onClick = {
+                                val diagGameId = game?.takeIf { !ephemeral }?.id
+                                if (diagGameId != null) {
+                                    navController.navigate("diagnostics?gameId=$diagGameId")
+                                } else {
+                                    navController.navigate("diagnostics")
+                                }
+                            },
+                        ) { Text("View diagnostics") }
+                        TextButton(onClick = { errorText = null }) { Text("Dismiss") }
+                    }
                 }
             }
         }
@@ -743,6 +970,16 @@ private fun PlaySession(
                                 nexView.restartSession()
                             },
                         ) { Text("Play again") }
+                        if (ephemeral && game != null) {
+                            // §9.2: an ephemeral run can be registered
+                            // from the ended-session card.
+                            TextButton(
+                                onClick = {
+                                    container.pendingImportFolder.value = game.folderPath
+                                    navController.navigate("import")
+                                },
+                            ) { Text("Add to library") }
+                        }
                         TextButton(onClick = { navController.popBackStack() }) {
                             Text("Back")
                         }
@@ -780,7 +1017,7 @@ private fun PlaySession(
                             if (currentGame != null) {
                                 scope.launch(Dispatchers.IO) {
                                     val bytes = NexBridge.nativeCaptureFrame(512, 512)
-                                    if (bytes.isNotEmpty()) {
+                                    if (!bytes.isNullOrEmpty()) {
                                         container.coverStore.saveCapture(
                                             File(currentGame.folderPath),
                                             bytes,
@@ -837,22 +1074,36 @@ private fun PlaySession(
                             container.libraryRepository.recordSessionStart(
                                 PlaySession(
                                     id = sessionId,
-                                    gameId = game?.id,
+                                    // Ephemeral runs have no library row;
+                                    // the FK requires NULL, not "ephemeral".
+                                    gameId = if (ephemeral) null else game?.id,
                                     startedAt = startedAt,
                                     profileSnapshot = profileSnapshot(),
                                     ephemeral = ephemeral,
                                 ),
                             )
+                            game?.let { currentGame ->
+                                if (currentGame.exeRelPath.isNotEmpty()) {
+                                    container.settings.recordRecentExe(
+                                        File(currentGame.folderPath, currentGame.exeRelPath)
+                                            .absolutePath,
+                                    )
+                                }
+                            }
                         }
                         nexView.onResumed()
                         audioEngine.start()
                         audioEngine.setEnabled(profile?.audioEnabled ?: true)
+                        audioEngine.setVolume(settingsForRotation.audioVolume)
                         startLogPump()
                         scope.launch {
                             delay(900)
                             val code = SessionHandle.lastError()
                             if (code != 0) {
-                                errorText = SessionHandle.errorMessage(code)
+                                lastBridgeError = code
+                                if (errorText == null) {
+                                    errorText = SessionHandle.errorMessage(code)
+                                }
                             }
                         }
                     },

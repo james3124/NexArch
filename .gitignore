@@ -1,6 +1,7 @@
 cpu/target/
 target/
 *.zip
+!cpu/android/app/src/test/resources/archives/tiny_game.zip
 cpu/android/.gradle/
 cpu/android/app/build/
 cpu/android/build/

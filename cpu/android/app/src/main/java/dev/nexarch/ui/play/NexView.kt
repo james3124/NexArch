@@ -26,6 +26,18 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
      *  `nativeCreate`. Must be set before the surface attaches. */
     var launchParams: Array<String> = emptyArray()
 
+    /** When false, touches are not forwarded (menu/editor capturing,
+     *  plan §12.4). Toggled by the play screen. */
+    var touchForwardingEnabled: Boolean = true
+
+    /** Invoked with the bridge error code when `nativeCreate`
+     *  returns a 0 token, so the play screen can show the §16.3
+     *  failure card instead of a silent black surface. */
+    var onSessionError: ((Int) -> Unit)? = null
+
+    /** Pointer ids swallowed as the Direct-mode right-click (§12.1). */
+    private val rightClickPointers = mutableSetOf<Int>()
+
     private var choreographer: Choreographer? = null
     private var session = 0L
     private var lastSurface: Surface? = null
@@ -123,6 +135,10 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val h = heightPx.takeIf { it > 0 } ?: this.height
         // Non-zero token means the native render thread owns the window.
         session = NexBridge.nativeCreate(surface, launchParams, w, h, refreshHz)
+        if (session == 0L) {
+            val code = runCatching { NexBridge.nativeLastError() }.getOrDefault(5)
+            onSessionError?.invoke(code)
+        }
     }
 
     /** Destroy and recreate the native session on the current
@@ -148,25 +164,50 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (session == 0L) return false
+        if (session == 0L || !touchForwardingEnabled) return false
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+            MotionEvent.ACTION_DOWN -> {
+                rightClickPointers.clear()
                 val i = event.actionIndex
                 NexBridge.nativeTouch(0, pointerIdFor(event, i), event.getX(i), event.getY(i))
             }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = event.actionIndex
+                val id = pointerIdFor(event, i)
+                if (event.pointerCount >= 2 && rightClickPointers.isEmpty()) {
+                    // Direct mode (§12.1): a second simultaneous
+                    // pointer is a right-click; swallow that pointer
+                    // so it doesn't also drive the guest cursor.
+                    rightClickPointers += id
+                    NexBridge.nativeTouch(0, 1, event.getX(i), event.getY(i))
+                    NexBridge.nativeTouch(1, 1, event.getX(i), event.getY(i))
+                } else if (id !in rightClickPointers) {
+                    NexBridge.nativeTouch(0, id, event.getX(i), event.getY(i))
+                }
+            }
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until event.pointerCount) {
-                    NexBridge.nativeTouch(2, pointerIdFor(event, i), event.getX(i), event.getY(i))
+                    val id = pointerIdFor(event, i)
+                    if (id in rightClickPointers) continue
+                    NexBridge.nativeTouch(2, id, event.getX(i), event.getY(i))
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val i = event.actionIndex
-                NexBridge.nativeTouch(1, pointerIdFor(event, i), event.getX(i), event.getY(i))
+                val id = pointerIdFor(event, i)
+                if (id !in rightClickPointers) {
+                    NexBridge.nativeTouch(1, id, event.getX(i), event.getY(i))
+                }
+                rightClickPointers -= id
             }
             MotionEvent.ACTION_CANCEL -> {
                 for (i in 0 until event.pointerCount) {
-                    NexBridge.nativeTouch(1, pointerIdFor(event, i), event.getX(i), event.getY(i))
+                    val id = pointerIdFor(event, i)
+                    if (id !in rightClickPointers) {
+                        NexBridge.nativeTouch(1, id, event.getX(i), event.getY(i))
+                    }
                 }
+                rightClickPointers.clear()
             }
             else -> return false
         }

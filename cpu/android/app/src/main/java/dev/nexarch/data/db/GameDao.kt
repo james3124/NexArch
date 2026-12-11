@@ -22,4 +22,12 @@ interface GameDao {
 
     @Query("SELECT id FROM games WHERE exeSha256 = :hash LIMIT 1")
     suspend fun idByExeHash(hash: String): String?
+
+    /** Secondary dedupe key (plan §8.4): games residing in one folder. */
+    @Query("SELECT * FROM games WHERE folderPath = :folderPath")
+    suspend fun byFolderPath(folderPath: String): List<GameEntity>
+
+    /** Title search (§2.2.1); [pattern] is a `%term%` LIKE pattern. */
+    @Query("SELECT * FROM games WHERE title LIKE :pattern ORDER BY lastPlayedAt DESC, createdAt DESC")
+    fun searchByTitle(pattern: String): Flow<List<GameEntity>>
 }

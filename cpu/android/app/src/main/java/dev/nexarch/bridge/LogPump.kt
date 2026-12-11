@@ -5,26 +5,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import java.io.File
 
 /**
  * Drains the bridge log ring into a session log file (plan §16.2).
  * Polls every 500 ms while running; writes are flushed per chunk
- * so a process death loses at most half a second of log.
+ * so a process death loses at most half a second of log. Lines are
+ * tagged with a `game=`/`session=` header (§16.2).
  */
 class LogPump(private val scope: CoroutineScope) {
 
     private var job: Job? = null
 
-    fun start(logFile: File) {
+    fun start(logFile: File, tag: String? = null) {
         stop()
         job = scope.launch(Dispatchers.IO) {
             logFile.parentFile?.mkdirs()
             logFile.bufferedWriter().use { writer ->
+                if (tag != null) {
+                    writer.write("# $tag\n")
+                    writer.flush()
+                }
                 while (isActive) {
                     val chunk = NexBridge.nativeDrainLog(MAX_CHUNK_BYTES)
-                    if (chunk.isNotEmpty()) {
+                    if (!chunk.isNullOrEmpty()) {
                         writer.write(chunk)
                         writer.flush()
                     } else {
@@ -38,6 +44,18 @@ class LogPump(private val scope: CoroutineScope) {
     fun stop() {
         job?.cancel()
         job = null
+    }
+
+    /**
+     * Cancel and wait for the writer to flush/close before callers
+     * copy the log (e.g. `last-session.log`, §16.2) — avoids racing
+     * a half-flushed file.
+     */
+    suspend fun finish() {
+        val current = job ?: return
+        job = null
+        current.cancel()
+        joinAll(current)
     }
 
     private companion object {

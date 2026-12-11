@@ -25,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,9 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.nexarch.data.settings.RecentExe
 import dev.nexarch.domain.import.PeInfo
 import dev.nexarch.domain.import.PeInspector
-import dev.nexarch.domain.model.Game
 import dev.nexarch.ui.components.BackButton
 import dev.nexarch.ui.library.formatBytes
 import dev.nexarch.ui.theme.Dimens
@@ -62,9 +63,8 @@ fun FileBrowserScreen(
     onPicked: (File) -> Unit,
     onBack: () -> Unit,
     savedStateHandle: SavedStateHandle,
-    recentGames: List<Game> = emptyList(),
+    recents: List<RecentExe> = emptyList(),
     libraryRoots: List<File> = emptyList(),
-    onOpenGame: ((String) -> Unit)? = null,
     onRunExe: ((File) -> Unit)? = null,
     onAddToLibrary: ((File) -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
@@ -91,10 +91,22 @@ fun FileBrowserScreen(
         }
     }
 
+    // System back walks up folders before popping (§5.4).
+    BackHandler {
+        if (!viewModel.up()) onBack()
+    }
+
     val visibleEntries = if (query.isBlank()) {
         viewModel.entries
     } else {
         viewModel.entries.filter { it.name.contains(query, ignoreCase = true) }
+    }
+
+    // Recents prune vanished files lazily on display (§9.3).
+    val liveRecents by produceState(initialValue = emptyList<RecentExe>(), recents) {
+        value = withContext(Dispatchers.IO) {
+            recents.filter { runCatching { File(it.path).isFile }.getOrDefault(false) }
+        }
     }
 
     Scaffold(
@@ -191,9 +203,39 @@ fun FileBrowserScreen(
                         Text(root.name.ifBlank { root.path })
                     }
                 }
-                recentGames.forEach { game ->
-                    TextButton(onClick = { onOpenGame?.invoke(game.id) }) {
-                        Text(game.title)
+            }
+            if (liveRecents.isNotEmpty() && !pick) {
+                Text(
+                    "Recent executables",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(
+                        start = Dimens.screenPadding,
+                        top = Dimens.spacingSm,
+                    ),
+                )
+                liveRecents.take(5).forEach { recent ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedExe = File(recent.path) }
+                            .padding(
+                                horizontal = Dimens.screenPadding,
+                                vertical = Dimens.spacingXs,
+                            ),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = File(recent.path).name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = recent.path,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -325,6 +367,7 @@ fun FileBrowserScreen(
                         Text("Architecture: ${info.machine.name}")
                         Text("Type: ${if (info.isDll) "DLL" else "Executable"}")
                         Text("Subsystem: ${info.subsystem}")
+                        Text("Exports: ${if (info.hasExports) "yes" else "no"}")
                         info.productName?.let { Text("Product: $it") }
                         info.fileDescription?.let { Text("Description: $it") }
                     }
@@ -363,7 +406,9 @@ private fun BrowserEntryRow(
     onSelectExe: () -> Unit,
 ) {
     val isExe = file.isFile && file.name.endsWith(".exe", ignoreCase = true)
+    val isDll = file.isFile && file.name.endsWith(".dll", ignoreCase = true)
     val isShortcut = file.isFile && file.name.endsWith(".lnk", ignoreCase = true)
+    val rowAlpha = if (isDll) 0.45f else 1f
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -377,17 +422,19 @@ private fun BrowserEntryRow(
         Text(
             text = file.name,
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
             modifier = Modifier.weight(1f),
         )
         Text(
             text = when {
                 file.isDirectory -> "Folder"
                 isShortcut -> "Shortcut (unsupported)"
+                isDll -> "DLL · ${formatBytes(file.length())}"
                 isExe -> "EXE · ${formatBytes(file.length())}"
                 else -> formatBytes(file.length())
             },
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
         )
     }
 }

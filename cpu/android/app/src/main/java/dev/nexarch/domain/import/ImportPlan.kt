@@ -10,7 +10,16 @@ sealed interface ImportProblem {
     data class MultipleExecutables(val candidates: List<String>) : ImportProblem
     data object UnsupportedArchive : ImportProblem
     data object NotEnoughSpace : ImportProblem
-    data object DuplicateHash : ImportProblem
+    /**
+     * The chosen executable hashes to an existing library entry
+     * (§8.4). [extractedFolder] is set for archive imports whose
+     * extraction already landed in place — the folder is kept so
+     * the user can register anyway or discard it deliberately.
+     */
+    data class DuplicateHash(
+        val existingId: String,
+        val extractedFolder: String? = null,
+    ) : ImportProblem
     data object ExtractionUnsafe : ImportProblem
     data object DestinationExists : ImportProblem
 }

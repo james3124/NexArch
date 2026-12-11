@@ -2,12 +2,15 @@ package dev.nexarch.ui.settings
 
 import dev.nexarch.ui.components.BackButton
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -67,7 +71,9 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
     var resolutionScale by remember { mutableFloatStateOf(1.0f) }
     var inputMode by remember { mutableStateOf(InputMode.Direct) }
     var audioEnabled by remember { mutableStateOf(true) }
+    var touchSensitivity by remember { mutableFloatStateOf(1.5f) }
     var allowRotation by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     var argsText by remember { mutableStateOf("") }
     var envText by remember { mutableStateOf("") }
     var initialized by remember { mutableStateOf(false) }
@@ -88,6 +94,7 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
             resolutionScale = current.resolutionScale
             inputMode = current.inputMode
             audioEnabled = current.audioEnabled
+            touchSensitivity = current.touchSensitivity
             allowRotation = current.allowRotation
             argsText = current.args.joinToString("\n")
             envText = current.env.entries.joinToString("\n") { "${it.key}=${it.value}" }
@@ -96,7 +103,8 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
     }
 
     fun parseArgs(text: String): List<String> =
-        text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        text.lineSequence().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
 
     fun parseEnv(text: String): Map<String, String> =
         text.lineSequence()
@@ -111,6 +119,20 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                 }
             }
             .toMap()
+
+    // Logarithmic step-budget slider (§7.7): 1k–500k.
+    fun sliderToSteps(t: Float): Int {
+        val min = kotlin.math.ln(1_000.0)
+        val max = kotlin.math.ln(500_000.0)
+        return kotlin.math.exp(min + t.coerceIn(0f, 1f) * (max - min)).toInt()
+            .coerceIn(1_000, 500_000)
+    }
+    fun stepsToSlider(steps: Int): Float {
+        val min = kotlin.math.ln(1_000.0)
+        val max = kotlin.math.ln(500_000.0)
+        val value = kotlin.math.ln(steps.toDouble().coerceIn(1_000.0, 500_000.0))
+        return ((value - min) / (max - min)).toFloat().coerceIn(0f, 1f)
+    }
 
     Scaffold(
         topBar = {
@@ -140,10 +162,14 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
             )
             return@Scaffold
         }
+        Box(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .fillMaxWidth()
+                .widthIn(max = Dimens.maxContentWidth)
                 .padding(horizontal = Dimens.screenPadding)
                 .verticalScroll(rememberScrollState()),
         ) {
@@ -160,9 +186,17 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
             SliderRow(
                 title = "Step budget",
                 valueText = "${stepBudget.toInt() / 1000}k steps/frame",
-                value = stepBudget,
-                valueRange = 1_000f..500_000f,
-            ) { stepBudget = it }
+                value = stepsToSlider(stepBudget.toInt()),
+                valueRange = 0f..1f,
+            ) { t ->
+                stepBudget = sliderToSteps(t).toFloat()
+                // Deviating from the preset's budget makes it Custom.
+                if (preset != ProfilePreset.Custom &&
+                    stepBudget.toInt() != preset.stepsPerFrame
+                ) {
+                    preset = ProfilePreset.Custom
+                }
+            }
             SliderRow(
                 title = "Resolution scale",
                 valueText = "${(resolutionScale * 100).toInt()}%",
@@ -182,6 +216,12 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                 checked = audioEnabled,
                 onCheckedChange = { audioEnabled = it },
             )
+            SliderRow(
+                title = "Touch drag sensitivity",
+                valueText = "%.1fx".format(touchSensitivity),
+                value = touchSensitivity,
+                valueRange = 0.5f..3.0f,
+            ) { touchSensitivity = it }
             if (!isDefault) {
                 SwitchRow(
                     title = "Allow rotation in play",
@@ -226,6 +266,7 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                                 resolutionScale = resolutionScale,
                                 inputMode = inputMode,
                                 touchLayout = profile?.touchLayout ?: "{}",
+                                touchSensitivity = touchSensitivity,
                                 audioEnabled = audioEnabled,
                                 args = parseArgs(argsText),
                                 env = parseEnv(envText),
@@ -244,6 +285,45 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
             ) {
                 Text("Save profile")
             }
+            TextButton(
+                onClick = { confirmReset = true },
+                modifier = Modifier.padding(bottom = Dimens.spacingLg),
+            ) {
+                Text("Reset to defaults")
+            }
         }
+        }
+    }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset profile?") },
+            text = {
+                Text("All tunables return to their engine/default values. This cannot be undone.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmReset = false
+                        scope.launch {
+                            if (isDefault) {
+                                container.settings.update { Settings.DEFAULT }
+                            } else {
+                                val current = game ?: return@launch
+                                val defaults = GameProfile.defaultsFor(current.engineKind)
+                                withContext(Dispatchers.IO) {
+                                    container.libraryRepository.saveProfile(current, defaults)
+                                }
+                            }
+                            navController.popBackStack()
+                        }
+                    },
+                ) { Text("Reset") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text("Cancel") }
+            },
+        )
     }
 }

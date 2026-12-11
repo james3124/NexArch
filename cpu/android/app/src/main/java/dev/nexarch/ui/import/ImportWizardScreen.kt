@@ -8,6 +8,7 @@ import dev.nexarch.ui.viewModelFactory
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,7 +35,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -128,23 +133,67 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
     val exeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::onExePicked)
     }
+    // POST_NOTIFICATIONS is asked once, at first import (§14.5/§17.3),
+    // never at onboarding. Denial downgrades to in-app progress only.
+    val notifPrefs = remember {
+        context.getSharedPreferences("shell_notif", android.content.Context.MODE_PRIVATE)
+    }
+    var notifDenied by remember { mutableStateOf(false) }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { zipLauncher.launch(arrayOf("application/zip")) }
+    ) { granted ->
+        notifDenied = !granted
+        zipLauncher.launch(arrayOf("application/zip"))
+    }
     fun launchZipPicker() {
         val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) != PackageManager.PERMISSION_GRANTED
-        if (needsPermission) {
+        if (needsPermission && !notifPrefs.getBoolean("asked", false)) {
+            notifPrefs.edit().putBoolean("asked", true).apply()
             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
+            notifDenied = needsPermission
             zipLauncher.launch(arrayOf("application/zip"))
         }
     }
 
     val state = viewModel.state
+    var showDiscardImport by remember { mutableStateOf(false) }
+    fun onWizardBack() {
+        // §5.4: ask only while work is in flight; before any file
+        // operation back pops immediately.
+        val busy = state is ImportState.Scanning ||
+            state is ImportState.Extracting ||
+            state is ImportState.Registering
+        if (busy) {
+            showDiscardImport = true
+        } else {
+            navController.popBackStack()
+        }
+    }
+    BackHandler { onWizardBack() }
+    if (showDiscardImport) {
+        AlertDialog(
+            onDismissRequest = { showDiscardImport = false },
+            title = { Text("Discard import?") },
+            text = { Text("The import in progress will be cancelled. Nothing is added to your library.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardImport = false
+                        viewModel.cancel()
+                        navController.popBackStack()
+                    },
+                ) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardImport = false }) { Text("Keep importing") }
+            },
+        )
+    }
     LaunchedEffect(state) {
         val done = state as? ImportState.Done
         if (done != null && viewModel.playAfter) {
@@ -159,12 +208,7 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
             TopAppBar(
                 title = { Text("Add game") },
                 navigationIcon = {
-                    BackButton(
-                        onClick = {
-                            if (state !is ImportState.Idle) viewModel.cancel()
-                            navController.popBackStack()
-                        },
-                    )
+                    BackButton(onClick = ::onWizardBack)
                 },
             )
         },
@@ -192,6 +236,13 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                     Button(onClick = { launchZipPicker() }) {
                         Text("ZIP archive (extracted in place)")
                     }
+                    if (notifDenied) {
+                        Text(
+                            "Notifications are off, so import progress will show only inside the app. Extraction still runs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Button(
                         onClick = {
                             exeLauncher.launch(arrayOf("application/x-msdownload", "application/octet-stream"))
@@ -214,6 +265,20 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (plan.archiveFile == null) {
+                        Text(
+                            plan.sourceFolder.absolutePath,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    plan.warnings.forEach { warning ->
+                        Text(
+                            warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (plan.archiveFile != null) {
                         Text("Archive will be extracted in place to:", style = MaterialTheme.typography.bodyMedium)
                         Text(
@@ -364,6 +429,11 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                         TextButton(onClick = viewModel::registerAnyway) {
                             Text("Register another entry anyway")
                         }
+                        if (current.problem.extractedFolder != null) {
+                            TextButton(onClick = viewModel::discardExtracted) {
+                                Text("Discard the extracted copy")
+                            }
+                        }
                     }
                     Button(onClick = viewModel::reset) { Text("Choose a different source") }
                 }
@@ -386,7 +456,7 @@ private fun problemText(problem: ImportProblem): String = when (problem) {
     is ImportProblem.MultipleExecutables -> "Several executables were found. Go back and pick the game's main file."
     ImportProblem.UnsupportedArchive -> "That file isn't a readable ZIP archive."
     ImportProblem.NotEnoughSpace -> "Not enough free space to extract this archive here."
-    ImportProblem.DuplicateHash -> "This exact executable is already in your library."
+    is ImportProblem.DuplicateHash -> "This exact executable is already in your library."
     ImportProblem.ExtractionUnsafe -> "The archive contains unsafe paths and was rejected."
     ImportProblem.DestinationExists -> "The destination folder already has files in it."
 }

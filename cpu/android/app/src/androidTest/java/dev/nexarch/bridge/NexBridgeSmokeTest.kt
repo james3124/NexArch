@@ -17,7 +17,7 @@ class NexBridgeSmokeTest {
     @Test
     fun telemetryReturnsFiveValuesWithoutSession() {
         val values = NexBridge.nativeTelemetry()
-        assertEquals(5, values.size)
+        assertEquals(6, values.size) // [steps, apiCalls, frames, presented, sessionMs, destroyMs]
     }
 
     @Test

@@ -28,11 +28,26 @@ android {
         create("release") {
             // Injected from CI secrets / local properties; absent
             // values leave the config empty and AGP ships unsigned.
-            if (project.hasProperty("signingStoreFile")) {
+            // All four properties must be present (partial sets are
+            // ignored rather than failing configuration).
+            val signingProps = listOf(
+                "signingStoreFile", "signingStorePassword",
+                "signingKeyAlias", "signingKeyPassword",
+            )
+            if (signingProps.all { project.hasProperty(it) }) {
                 storeFile = file(project.property("signingStoreFile") as String)
                 storePassword = project.property("signingStorePassword") as String
                 keyAlias = project.property("signingKeyAlias") as String
                 keyPassword = project.property("signingKeyPassword") as String
+            } else if (project.hasProperty("debugSigning")) {
+                // §18.4 local fallback: ~/.android/debug.keystore,
+                // only when explicitly requested with -PdebugSigning.
+                storeFile = file(
+                    System.getProperty("user.home") + "/.android/debug.keystore",
+                )
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
             }
         }
     }
@@ -72,23 +87,32 @@ android {
 }
 
 // Build the Rust cdylib with cargo-ndk and drop it where AGP looks for JNI
-// libraries. Skip with `-PskipCargo` when the .so was copied in by hand.
+// libraries. Per-variant (plan §18.3): debug uses the cargo dev profile,
+// release uses --release. Skip with `-PskipCargo` when the .so was
+// copied in by hand (CI builds it once, then passes -PskipCargo).
 if (!project.hasProperty("skipCargo")) {
     val repoRoot = rootProject.projectDir.parentFile
-    val cargoNdk = tasks.register<Exec>("cargoNdk") {
-        group = "build"
-        description = "Builds nexarch-android-bridge for arm64-v8a with cargo-ndk"
-        workingDir = repoRoot
-        // 16 KB page-size alignment for newer devices (plan §18.4).
-        environment("RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384")
-        commandLine(
-            "cargo", "ndk",
-            "-t", "arm64-v8a",
-            "-o", "android/app/src/main/jniLibs",
-            "build", "--release", "-p", "nexarch-android-bridge",
-        )
-    }
-    tasks.named("preBuild") { dependsOn(cargoNdk) }
+    fun cargoNdkTask(variant: String, release: Boolean) =
+        tasks.register<Exec>("cargoNdk$variant") {
+            group = "build"
+            description = "Builds nexarch-android-bridge for arm64-v8a ($variant)"
+            workingDir = repoRoot
+            // 16 KB page-size alignment for newer devices (plan §18.4).
+            environment("RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384")
+            val cmd = mutableListOf(
+                "cargo", "ndk",
+                "-t", "arm64-v8a",
+                "-o", "android/app/src/main/jniLibs",
+                "build",
+            )
+            if (release) cmd += "--release"
+            cmd += listOf("-p", "nexarch-android-bridge")
+            commandLine(cmd)
+        }
+    val debugTask = cargoNdkTask("Debug", release = false)
+    val releaseTask = cargoNdkTask("Release", release = true)
+    tasks.named("preDebugBuild") { dependsOn(debugTask) }
+    tasks.named("preReleaseBuild") { dependsOn(releaseTask) }
 }
 
 dependencies {
@@ -104,12 +128,16 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.documentfile)
     ksp(libs.androidx.room.compiler)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.tooling.preview)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }
 
 ksp {

@@ -7,7 +7,9 @@ import android.media.AudioTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -78,6 +80,12 @@ class AudioEngine(
         }
     }
 
+    /** Master output volume 0..1 (settings §7.7 Audio group). */
+    fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        track?.setVolume(clamped, clamped)
+    }
+
     /** Pause playback without tearing down (activity backgrounded). */
     fun pauseTrack() {
         track?.pause()
@@ -91,23 +99,48 @@ class AudioEngine(
     fun stop() {
         job?.cancel()
         job = null
-        track?.pause()
-        track?.flush()
-        track?.release()
+        runCatching { track?.pause() }
+        runCatching { track?.flush() }
+        runCatching { track?.release() }
         track = null
         abandonFocus()
     }
 
+    /**
+     * Drain loop (plan §13.1): pauses the track when the ring is
+     * empty (no busy-poll, no stale audio after underruns) and
+     * resumes/flushes on fresh samples. The guard is this job's
+     * own context, so a cancelled job blocked in WRITE_BLOCKING
+     * never loops against a released track.
+     */
     private suspend fun drainLoop(track: AudioTrack) {
         val chunk = ShortArray(8_192)
-        while (scope.isActive) {
+        var playing = true
+        while (currentCoroutineContext().isActive) {
+            currentCoroutineContext().ensureActive()
+            if (!enabledState) {
+                if (playing) {
+                    runCatching { track.pause(); track.flush() }
+                    playing = false
+                }
+                delay(10)
+                continue
+            }
             val available = NexBridge.nativeAudioAvailable()
             if (available <= 0) {
+                if (playing) {
+                    runCatching { track.pause(); track.flush() }
+                    playing = false
+                }
                 delay(5)
                 continue
             }
             val copied = NexBridge.nativeReadAudio(chunk)
             if (copied > 0) {
+                if (!playing) {
+                    runCatching { track.play() }
+                    playing = true
+                }
                 track.write(chunk, 0, copied, AudioTrack.WRITE_BLOCKING)
             } else {
                 underruns++

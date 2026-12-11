@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -79,7 +80,12 @@ fun LibraryScreen(
     checkOnLaunch: Boolean = true,
 ) {
     val viewModel: LibraryViewModel = viewModel(
-        factory = viewModelFactory { LibraryViewModel(repository) },
+        factory = viewModelFactory {
+            val handle = runCatching {
+                navController.getBackStackEntry("library").savedStateHandle
+            }.getOrNull()
+            LibraryViewModel(repository, handle)
+        },
     )
     LaunchedEffect(checkOnLaunch) { if (checkOnLaunch) viewModel.refresh() }
 
@@ -92,11 +98,33 @@ fun LibraryScreen(
     }
     var menuForGame by remember { mutableStateOf<Game?>(null) }
     var sortMenuOpen by remember { mutableStateOf(false) }
+    var removeConfirmFor by remember { mutableStateOf<Game?>(null) }
 
     val visible = if (debouncedQuery.isBlank()) {
         games
     } else {
         games.filter { it.title.contains(debouncedQuery, ignoreCase = true) }
+    }
+
+    removeConfirmFor?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removeConfirmFor = null },
+            title = { Text("Remove “${target.title}” from your library?") },
+            text = {
+                Text("Only the library entry is removed. The game files and its .nexarch sidecar stay untouched.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        removeConfirmFor = null
+                        viewModel.removeGame(target.id)
+                    },
+                ) { Text("Remove entry only") }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeConfirmFor = null }) { Text("Cancel") }
+            },
+        )
     }
 
     val context = LocalContext.current
@@ -105,6 +133,8 @@ fun LibraryScreen(
     }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val padH = if (landscape) Dimens.screenPaddingLandscape else Dimens.screenPadding
+    // §6.4: 160dp portrait / 200dp landscape card grid.
+    val gridMinSize = if (landscape) 200.dp else 160.dp
 
     Scaffold(
         topBar = {
@@ -229,7 +259,7 @@ fun LibraryScreen(
                         when {
                             viewModel.loading && games.isEmpty() -> {
                                 LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(minSize = 160.dp),
+                                    columns = GridCells.Adaptive(minSize = gridMinSize),
                                     contentPadding = PaddingValues(padH),
                                     horizontalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
                                     verticalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
@@ -265,9 +295,15 @@ fun LibraryScreen(
                                 }
                             }
                             visible.isEmpty() -> {
+                                PullToRefreshBox(
+                                    isRefreshing = viewModel.refreshing,
+                                    onRefresh = { viewModel.refresh() },
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .verticalScroll(androidx.compose.foundation.rememberScrollState())
                                         .padding(padH),
                                     verticalArrangement = Arrangement.Center,
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -291,6 +327,7 @@ fun LibraryScreen(
                                         Text(stringResource(R.string.add_game))
                                     }
                                 }
+                                }
                             }
                             else -> {
                                 PullToRefreshBox(
@@ -299,7 +336,7 @@ fun LibraryScreen(
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
                                     LazyVerticalGrid(
-                                        columns = GridCells.Adaptive(minSize = 160.dp),
+                                        columns = GridCells.Adaptive(minSize = gridMinSize),
                                         contentPadding = PaddingValues(padH),
                                         horizontalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
                                         verticalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
@@ -361,12 +398,10 @@ fun LibraryScreen(
                                                         },
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Remove…") },
+                                                        text = { Text("Remove from library…") },
                                                         onClick = {
                                                             menuForGame = null
-                                                            navController.navigate(
-                                                                "details/${game.id}",
-                                                            )
+                                                            removeConfirmFor = game
                                                         },
                                                     )
                                                 }
@@ -435,15 +470,21 @@ private fun GameCard(
                     onClick = onPlay,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(Dimens.spacingXs),
+                        .padding(Dimens.spacingXs)
+                        .semantics { contentDescription = "Play ${game.title}" },
                 ) {
-                    Text("▶")
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.ic_play),
+                        contentDescription = "Play ${game.title}",
+                        modifier = Modifier.height(20.dp),
+                    )
                 }
             }
             Text(
                 text = game.title,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Text(
                 text = "${game.engineKind.label} · ${formatBytes(game.sizeBytes)}",

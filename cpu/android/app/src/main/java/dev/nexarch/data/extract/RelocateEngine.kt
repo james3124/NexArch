@@ -1,7 +1,7 @@
 package dev.nexarch.data.extract
 
+import dev.nexarch.util.Hashing
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Relocate failure carrying a user-facing reason. */
@@ -23,7 +23,12 @@ class RelocateEngine {
         if (dest.exists()) throw RelocateException("Destination already exists")
         val files = source.walkTopDown().filter { it.isFile }.toList()
         val total = files.sumOf { it.length() }
-        val staging = File(dest.absoluteFile.parentFile, dest.name + ".nexarch-move")
+        val destParent = dest.absoluteFile.parentFile
+            ?: throw RelocateException("Destination has no parent folder")
+        if (destParent.usableSpace < total) {
+            throw RelocateException("Not enough free space at the destination")
+        }
+        val staging = File(destParent, dest.name + ".nexarch-move")
         staging.deleteRecursively()
         staging.mkdirs()
         var done = 0L
@@ -37,6 +42,7 @@ class RelocateEngine {
                     target.outputStream().use { output ->
                         val buffer = ByteArray(128 * 1024)
                         while (true) {
+                            if (cancelled.get()) throw RelocateException("Cancelled")
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
@@ -56,18 +62,7 @@ class RelocateEngine {
         }
     }
 
-    fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
+    fun sha256(file: File): String = Hashing.sha256(file)
 
     companion object {
         const val STAGING_SUFFIX = ".nexarch-move"

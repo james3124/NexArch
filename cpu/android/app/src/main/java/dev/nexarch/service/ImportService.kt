@@ -22,6 +22,7 @@ import dev.nexarch.domain.import.ImportProblem
 import dev.nexarch.domain.import.ImportState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +48,7 @@ class ImportService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cancelled = AtomicBoolean(false)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var job: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -61,6 +63,14 @@ class ImportService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
             cancelled.set(true)
+            if (job?.isActive != true) {
+                // Stale cancel for a job that already finished:
+                // don't linger as a running service.
+                releaseWakeLock()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
             return START_STICKY
         }
         val zipPath = intent?.getStringExtra(EXTRA_ZIP).orEmpty()
@@ -80,7 +90,7 @@ class ImportService : Service() {
                 setReferenceCounted(false)
                 acquire(WAKE_LOCK_TIMEOUT_MS)
             }
-        scope.launch {
+        job = scope.launch {
             try {
                 ImportBus.state.value = ImportState.Registering
                 withContext(Dispatchers.IO) { cleanStaleStaging(File(destPath)) }
@@ -88,10 +98,12 @@ class ImportService : Service() {
                     zip = File(zipPath),
                     destDir = File(destPath),
                     cancelled = cancelled,
+                    allowOverwrite = intent?.getBooleanExtra(EXTRA_OVERWRITE, false) ?: false,
                     onProgress = { done, total, bytes, bytesTotal ->
                         ImportBus.state.value =
                             ImportState.Extracting(done, total, bytes, bytesTotal)
                         notifyProgress(done, total)
+                        renewWakeLock()
                     },
                 )
                 ImportBus.state.value = ImportState.Registering
@@ -111,8 +123,12 @@ class ImportService : Service() {
                         null
                     }
                     if (existing != null) {
-                        File(destPath).deleteRecursively()
-                        throw ExtractException(ImportProblem.DuplicateHash)
+                        // §8.4: never delete the extracted game — the
+                        // wizard offers Open existing / Register
+                        // anyway / Discard extracted.
+                        throw ExtractException(
+                            ImportProblem.DuplicateHash(existing.id, destPath),
+                        )
                     }
                     container.libraryRepository.registerPlanned(
                         folder = File(destPath),
@@ -134,7 +150,7 @@ class ImportService : Service() {
             } catch (e: ExtractException) {
                 dev.nexarch.util.ShellLog.log("import", "failed ${e.problem}")
                 ImportBus.state.value = ImportState.Failed(e.problem)
-                notifyFailed("Import failed")
+                notifyFailed("Import failed: ${problemSummary(e.problem)}")
             } catch (e: Exception) {
                 ImportBus.state.value = ImportState.Failed(ImportProblem.SourceUnreachable)
                 notifyFailed("Import failed: ${e.message ?: "unknown error"}")
@@ -157,6 +173,26 @@ class ImportService : Service() {
     private fun releaseWakeLock() {
         runCatching { wakeLock?.release() }
         wakeLock = null
+    }
+
+    /** Re-arm the partial wake lock on progress so multi-GB
+     *  extractions outliving one timeout stay awake (§17.4). */
+    private fun renewWakeLock() {
+        runCatching {
+            val lock = wakeLock ?: return
+            if (!lock.isHeld) lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+    }
+
+    private fun problemSummary(problem: ImportProblem): String = when (problem) {
+        ImportProblem.SourceUnreachable -> "source folder unreachable"
+        ImportProblem.NoExecutable -> "no executable found in the archive"
+        is ImportProblem.MultipleExecutables -> "several executables in the archive"
+        ImportProblem.UnsupportedArchive -> "not a readable zip archive"
+        ImportProblem.NotEnoughSpace -> "not enough free space"
+        is ImportProblem.DuplicateHash -> "already in your library"
+        ImportProblem.ExtractionUnsafe -> "unsafe archive contents"
+        ImportProblem.DestinationExists -> "destination folder is not empty"
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -236,6 +272,7 @@ class ImportService : Service() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_TITLE_CUSTOMISED = "title_customised"
         const val EXTRA_PRESET = "preset"
+        const val EXTRA_OVERWRITE = "overwrite"
         const val EXTRA_OPEN_GAME = "open_game"
         private const val CHANNEL_ID = "imports"
         private const val NOTIF_ID = 1001

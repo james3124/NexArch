@@ -57,7 +57,11 @@ class CoverStore {
         tmp.outputStream().use { out ->
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
         }
-        tmp.renameTo(target)
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        true
     }.getOrDefault(false)
 
     companion object {

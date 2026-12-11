@@ -77,6 +77,9 @@ class ImportViewModel(
         viewModelScope.launch {
             ImportBus.state.collect { bus ->
                 if (bus !is ImportState.Idle) state = bus
+                val failed = bus as? ImportState.Failed
+                val duplicate = failed?.problem as? ImportProblem.DuplicateHash
+                if (duplicate != null) duplicateGameId = duplicate.existingId
             }
         }
     }
@@ -140,6 +143,9 @@ class ImportViewModel(
             val scanned = withContext(Dispatchers.IO) { ImportPlanner.planArchive(zipFile) }
             plan = scanned
             title = scanned.suggestedTitle
+            // §7.3: Play-after-import defaults off for archives
+            // (extraction takes time; the user taps Play when done).
+            playAfter = false
             state = if (ImportProblem.UnsupportedArchive in scanned.problems) {
                 ImportState.Failed(ImportProblem.UnsupportedArchive)
             } else {
@@ -152,14 +158,28 @@ class ImportViewModel(
         val current = plan ?: return
         val archive = current.archiveFile
         if (archive != null) {
-            if (ImportProblem.DestinationExists in current.problems && !overwriteConfirmed) return
             val dest = File(
                 destParentPath ?: archive.parentFile?.absolutePath ?: ".",
                 current.sourceFolder.name,
             )
+            // Re-check the ACTUAL destination (§8.5): the planner's
+            // DestinationExists only covers the default beside-the-
+            // archive location, not a user-chosen parent.
+            val destNonEmpty = dest.isDirectory &&
+                (dest.listFiles()?.isNotEmpty() == true)
+            if (destNonEmpty && !overwriteConfirmed) {
+                if (ImportProblem.DestinationExists !in current.problems) {
+                    plan = current.copy(
+                        problems = current.problems + ImportProblem.DestinationExists,
+                    )
+                    state = ImportState.AwaitingConfirm(plan!!)
+                }
+                return
+            }
             val intent = Intent(context, ImportService::class.java).apply {
                 putExtra(ImportService.EXTRA_ZIP, archive.absolutePath)
                 putExtra(ImportService.EXTRA_DEST, dest.absolutePath)
+                putExtra(ImportService.EXTRA_OVERWRITE, overwriteConfirmed)
                 putExtra(ImportService.EXTRA_TITLE, title)
                 putExtra(ImportService.EXTRA_PRESET, preset.label)
                 putExtra(
@@ -197,7 +217,9 @@ class ImportViewModel(
                 val existing = withContext(Dispatchers.IO) { repo.findByExeHash(sha) }
                 if (existing != null && !allowDuplicate) {
                     duplicateGameId = existing.id
-                    state = ImportState.Failed(ImportProblem.DuplicateHash)
+                    state = ImportState.Failed(
+                        ImportProblem.DuplicateHash(existing.id),
+                    )
                     return@launch
                 }
                 val game = withContext(Dispatchers.IO) {
@@ -220,8 +242,47 @@ class ImportViewModel(
 
     /** Register a second entry for an already-library executable (§8.4). */
     fun registerAnyway() {
+        val failed = state as? ImportState.Failed
+        val duplicate = failed?.problem as? ImportProblem.DuplicateHash
+        val extracted = duplicate?.extractedFolder
+        if (extracted != null) {
+            // Archive path: extraction already landed in place; keep
+            // the folder and register it as a second entry.
+            allowDuplicate = true
+            state = ImportState.Registering
+            viewModelScope.launch {
+                val scanned = withContext(Dispatchers.IO) {
+                    ImportPlanner.planFolder(File(extracted))
+                }
+                val game = withContext(Dispatchers.IO) {
+                    repo.registerPlanned(
+                        folder = File(extracted),
+                        exeRelPath = scanned.suggestedExeRel ?: "",
+                        title = title.ifBlank { scanned.suggestedTitle },
+                        presetName = preset.label,
+                        engineKind = scanned.engineKind,
+                        confidence = scanned.engineConfidence,
+                        sizeBytes = scanned.totalBytes,
+                        titleCustomised = title.isNotBlank(),
+                    )
+                }
+                state = ImportState.Done(game.id)
+            }
+            return
+        }
         allowDuplicate = true
         confirm()
+    }
+
+    /** Delete an extracted duplicate the user chose not to keep (§8.4). */
+    fun discardExtracted() {
+        val failed = state as? ImportState.Failed
+        val extracted = (failed?.problem as? ImportProblem.DuplicateHash)
+            ?.extractedFolder ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { File(extracted).deleteRecursively() }
+            reset()
+        }
     }
 
     fun cancel() {
