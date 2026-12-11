@@ -1,0 +1,22 @@
+[package]
+name = "gfx-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gfx-core.workspace = true
+gfx-mem.workspace = true
+gfx-simd.workspace = true
+gfx-raster.workspace = true
+gfx-shade.workspace = true
+gfx-tex.workspace = true
+gfx-2d.workspace = true
+gfx-3d.workspace = true
+gfx-sched.workspace = true
+bytemuck.workspace = true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Architecture document
+    url: https://github.com/OWNER/cpu-gfx/blob/main/docs/ARCHITECTURE.md
+    about: Design rationale, budgets, and constraints before filing.
+  - name: Plan
+    url: https://github.com/OWNER/cpu-gfx/blob/main/PLAN.md
+    about: Phases, gates, and the feature-to-phase map.

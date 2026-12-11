@@ -1,0 +1,18 @@
+[package]
+name = "nexarch-windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nexarch-common.workspace = true
+nexarch-graphics.workspace = true
+nexarch-audio.workspace = true
+nexarch-input.workspace = true
+gfx-core.workspace = true
+gfx-3d.workspace = true

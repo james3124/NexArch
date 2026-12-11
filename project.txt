@@ -1,0 +1,530 @@
+Project: NexArch
+
+Android x86-64 Windows Game Compatibility and Execution System
+
+Folder Structure
+
+NexArch/
+├── .github/
+│   └── workflows/
+├── android/
+│   ├── app/
+│   │   └── src/
+│   │       ├── main/
+│   │       │   ├── java/
+│   │       │   ├── kotlin/
+│   │       │   ├── res/
+│   │       │   └── AndroidManifest.xml
+│   │       └── test/
+│   ├── build.gradle.kts
+│   ├── settings.gradle.kts
+│   └── gradle.properties
+├── assets/
+│   ├── compatibility/
+│   ├── shaders/
+│   ├── textures/
+│   └── profiles/
+├── crates/
+│   ├── nexarch-core/
+│   │   └── src/
+│   ├── cpu/
+│   │   └── src/
+│   │       ├── decoder/
+│   │       ├── executor/
+│   │       ├── jit/
+│   │       ├── registers/
+│   │       └── cache/
+│   ├── windows/
+│   │   └── src/
+│   │       ├── api/
+│   │       ├── runtime/
+│   │       ├── memory/
+│   │       ├── process/
+│   │       ├── threads/
+│   │       └── exceptions/
+│   ├── loader/
+│   │   └── src/
+│   │       ├── pe/
+│   │       ├── dll/
+│   │       ├── imports/
+│   │       ├── exports/
+│   │       ├── relocations/
+│   │       └── tls/
+│   ├── graphics/
+│   │   └── src/
+│   │       ├── d3d9/
+│   │       ├── d3d10/
+│   │       ├── d3d11/
+│   │       ├── d3d12/
+│   │       ├── shaders/
+│   │       ├── rasterizer/
+│   │       ├── textures/
+│   │       ├── buffers/
+│   │       └── framebuffer/
+│   ├── audio/
+│   │   └── src/
+│   ├── input/
+│   │   └── src/
+│   ├── android-bridge/
+│   │   └── src/
+│   ├── profiles/
+│   │   └── src/
+│   ├── logging/
+│   │   └── src/
+│   └── common/
+│       └── src/
+├── docs/
+│   ├── architecture/
+│   ├── cpu-translation/
+│   ├── windows-compatibility/
+│   ├── graphics/
+│   ├── android/
+│   └── testing/
+├── tests/
+│   ├── cpu/
+│   ├── windows/
+│   ├── loader/
+│   ├── graphics/
+│   ├── integration/
+│   └── compatibility/
+├── Cargo.toml
+├── Cargo.lock
+├── README.md
+└── rust-toolchain.toml
+
+1. Project Overview
+
+We are developing NexArch, our own lightweight Windows compatibility and execution layer for Android devices.
+
+The system will allow users to execute x86 and x86-64 Windows applications and PC games directly on Android smartphones and tablets.
+
+The primary objective is to create an execution environment capable of running Windows games without requiring a traditional Windows installation or a full virtual machine.
+
+The system must translate Windows x86/x64 CPU instructions into instructions that the Android device's native CPU architecture can execute.
+
+This is a compatibility and translation project, not a conventional PC emulator.
+
+Existing Project Location
+
+We are working inside the existing NexArch project folder.
+
+The current Rust workspace is located inside:
+
+"NexArch/cpu/"
+
+The existing project already contains:
+
+- crates/
+- android/
+- assets/
+- docs/
+- tests/
+- .github/
+- Cargo.toml
+- Cargo.lock
+- README.md
+- rust-toolchain.toml
+
+IMPORTANT:
+
+- Do not create another project.
+- Do not initialize another Rust workspace.
+- Do not recreate existing directories.
+- Inspect the existing implementation before making changes.
+- Continue development inside the existing NexArch folder.
+- Preserve existing code and architecture.
+- Extend existing modules instead of unnecessarily replacing them.
+
+2. CPU Architecture and Instruction Translation
+
+Develop a custom x86/x64 instruction translation engine.
+
+Core requirements:
+
+- x86 (32-bit) instruction translation.
+- x86-64 (64-bit) instruction translation.
+- ARM64/AArch64 native execution support.
+- Dynamic Binary Translation (DBT).
+- Just-In-Time (JIT) compilation.
+- Basic Block Translation.
+- Instruction decoding and execution.
+- Register mapping.
+- Memory addressing translation.
+- Stack management.
+- CPU flags and condition code handling.
+- SIMD instruction support.
+- SSE, SSE2, SSE3, SSSE3, SSE4.1, SSE4.2.
+- AVX and AVX2 where feasible.
+- FPU and floating-point instruction support.
+- Atomic operations and synchronization.
+
+Implement a translation cache to store previously translated instructions and avoid unnecessary recompilation.
+
+Prioritize translation accuracy, execution speed, and low memory consumption.
+
+3. Windows Compatibility Layer
+
+Develop a custom Windows API compatibility environment.
+
+The system must provide the necessary Windows functionality without installing an actual Windows operating system.
+
+Implement compatibility for:
+
+- Win32 API.
+- Win64 API.
+- Windows NT API compatibility where necessary.
+- Process and thread management.
+- Virtual memory management.
+- File system operations.
+- Registry emulation.
+- Windows handles and objects.
+- Synchronization primitives.
+- Events, mutexes, and semaphores.
+- Windows timers.
+- Environment variables.
+- Command-line arguments.
+- Exception handling.
+- Structured Exception Handling (SEH).
+- Windows error codes.
+- Windows path translation.
+
+Implement API forwarding and compatibility modules to support Windows applications and games.
+
+4. DLL and Dynamic Library Support
+
+Create a Windows DLL loading and execution subsystem.
+
+Requirements:
+
+- PE32 executable loading.
+- PE32+ executable loading.
+- Windows DLL loading.
+- Import Address Table (IAT) resolution.
+- Export Address Table (EAT) resolution.
+- Dynamic linking.
+- DLL dependency resolution.
+- Forwarded exports.
+- Relocation processing.
+- TLS support.
+- Delay-loaded DLL support.
+- DLL search paths.
+- Native compatibility DLLs.
+- Custom DLL override system.
+
+Support common Windows libraries, including:
+
+- kernel32.dll
+- kernelbase.dll
+- ntdll.dll
+- user32.dll
+- gdi32.dll
+- advapi32.dll
+- ws2_32.dll
+- winmm.dll
+- d3d9.dll
+- d3d11.dll
+- dxgi.dll
+- d3d12.dll
+- xinput1_3.dll
+- xinput1_4.dll
+- dinput8.dll
+- vcruntime libraries
+- MSVC runtime libraries
+
+Allow users to configure DLL overrides and compatibility profiles.
+
+5. Windows Graphics Translation – CPU-Based Rendering
+
+Windows graphics translation is handled by the CPU.
+
+We are developing our own CPU-based graphics rendering system rather than focusing on GPU-based rendering.
+
+The graphics translation subsystem must translate Windows graphics API operations into instructions and rendering operations that our CPU rendering engine can execute.
+
+Primary requirements:
+
+- Direct3D 9 compatibility.
+- Direct3D 10 compatibility.
+- Direct3D 11 compatibility.
+- Selected Direct3D 12 functionality.
+- Windows graphics command translation.
+- Shader translation and CPU shader execution.
+- Texture format conversion.
+- Buffer management.
+- Pipeline state management.
+- Render target management.
+- Depth and stencil operations.
+- Framebuffer management.
+- Software rasterization.
+- CPU-based texture sampling.
+- CPU-based shading.
+- Graphics memory management.
+
+CPU Graphics Architecture
+
+All graphics translation and rendering operations must execute on the CPU.
+
+The system should use our existing CPU-based graphics development project.
+
+Requirements:
+
+- CPU software rasterization.
+- CPU shader execution.
+- CPU texture processing.
+- CPU framebuffer management.
+- CPU-based 2D rendering.
+- CPU-based 3D rendering.
+- SIMD acceleration where supported.
+- Multithreaded rendering.
+- RAM-based graphics resource management.
+
+Do not make Vulkan or OpenGL ES mandatory rendering backends.
+
+Do not introduce GPU dependencies into the primary graphics architecture.
+
+The Windows graphics compatibility layer must remain independent of the CPU instruction translation engine.
+
+Future GPU Development
+
+GPU acceleration is reserved for future development.
+
+Do not prioritize GPU rendering, Vulkan, OpenGL ES, or hardware graphics acceleration during the current development phase.
+
+The architecture may eventually support an optional GPU acceleration backend.
+
+However, the current priority is a functional CPU-only graphics translation and rendering system.
+
+Any future GPU implementation must remain optional and must not replace or break the existing CPU rendering engine.
+
+6. Windows Runtime and System Services
+
+Implement compatibility for common Windows runtime functionality.
+
+Requirements:
+
+- Windows process initialization.
+- Thread creation and scheduling.
+- Memory allocation.
+- Heap management.
+- VirtualAlloc and VirtualProtect compatibility.
+- File and directory access.
+- Standard input/output.
+- Windows networking APIs.
+- Audio APIs.
+- System information queries.
+- Time and clock APIs.
+- Windows environment initialization.
+
+The runtime must communicate with Android's underlying system through carefully designed native interfaces.
+
+7. Android Integration
+
+The application must be designed specifically for Android smartphones and tablets.
+
+Requirements:
+
+- Android ARM64 support.
+- Android Native Development Kit (NDK).
+- Rust-based native backend.
+- Android SurfaceView integration.
+- Touchscreen controls.
+- External controller support.
+- Keyboard and mouse support.
+- Fullscreen rendering.
+- Resolution and aspect ratio configuration.
+- Audio output integration.
+- Android file access.
+- Game-specific configuration profiles.
+
+The frontend should provide a user-friendly interface for managing Windows games, executable files, DLLs, graphics settings, and compatibility options.
+
+The CPU rendering engine must present completed frames through Android's display surface.
+
+Android's compositor must only serve as the final display presentation system.
+
+8. Performance Optimization
+
+Optimize the execution environment for mobile hardware.
+
+Implement:
+
+- Dynamic recompilation.
+- Translation block caching.
+- CPU instruction optimization.
+- Memory pooling.
+- Efficient memory allocation.
+- Multithreaded execution.
+- Asynchronous resource loading.
+- CPU shader caching.
+- Reduced translation overhead.
+- Adaptive performance management.
+- SIMD acceleration.
+- Efficient memory access.
+- CPU rendering optimization.
+
+Include support for devices with different CPU architectures, instruction sets, memory capacities, and available hardware capabilities.
+
+9. Compatibility and Game Support
+
+The system should aim to support:
+
+- Lightweight x86 Windows applications.
+- x86 Windows games.
+- x86-64 Windows applications.
+- x86-64 PC games.
+- Indie PC games.
+- Older DirectX games.
+- Modern Direct3D games where compatibility and CPU performance permit.
+
+Create a compatibility database containing:
+
+- Game name.
+- Executable architecture.
+- Required DLLs.
+- Graphics API.
+- Runtime dependencies.
+- Recommended settings.
+- Known compatibility issues.
+- Performance profile.
+
+10. Modular Architecture
+
+Organize the project into independent modules.
+
+CPU Translation
+
+- CPU Translation Engine.
+- x86/x64 Instruction Decoder.
+- JIT Compiler.
+- Translation Cache.
+- Register Management.
+
+Windows Compatibility
+
+- Windows API Compatibility Layer.
+- Windows Runtime.
+- PE Executable Loader.
+- DLL Loader.
+- Memory Manager.
+- Process and Thread Manager.
+
+Graphics Translation
+
+- Windows Graphics API Translation.
+- CPU Graphics Integration.
+- Shader Translation.
+- Software Rendering.
+- Texture Management.
+- Framebuffer Management.
+
+Other Systems
+
+- Audio Compatibility Layer.
+- Input Compatibility Layer.
+- Android Integration.
+- Game Profile Manager.
+- Logging and Debugging System.
+
+Future Development
+
+- Optional GPU Acceleration Backend.
+- Hardware Graphics Integration.
+
+Each module must have clearly defined interfaces and responsibilities.
+
+11. Development Language and Architecture
+
+Backend:
+
+- Rust as the primary implementation language.
+- C/C++ for low-level components when necessary.
+- Assembly for architecture-specific optimizations when necessary.
+
+Frontend:
+
+- Kotlin for Android application integration and native Android functionality.
+- Jetpack Compose for the user interface.
+
+Build system:
+
+- Cargo for Rust components.
+- Gradle for Android integration.
+- Android NDK for native compilation.
+
+Continue using the existing Rust workspace and its established crate structure.
+
+Do not introduce unnecessary dependencies or duplicate existing implementations.
+
+12. Testing and Benchmarking
+
+Develop an extensive testing environment.
+
+Test:
+
+- x86 instruction correctness.
+- x86-64 instruction correctness.
+- JIT compilation accuracy.
+- Windows API compatibility.
+- DLL loading and linking.
+- Memory management.
+- Exception handling.
+- Direct3D command translation.
+- CPU graphics rendering.
+- Software rasterization.
+- CPU shader execution.
+- Texture processing.
+- Framebuffer presentation.
+- Audio playback.
+- Controller input.
+- Game stability.
+
+Provide:
+
+- CPU translation benchmarks.
+- Memory usage benchmarks.
+- CPU rendering performance benchmarks.
+- Rasterization benchmarks.
+- Shader execution benchmarks.
+- Game compatibility reports.
+- Crash logs.
+- Execution traces.
+
+13. Development Rules
+
+1. Build our own compatibility and translation architecture.
+2. Do not assume Android can natively execute Windows x86-64 binaries.
+3. Do not rely on a complete Windows virtual machine.
+4. Do not simply create a frontend around another emulator.
+5. Keep CPU translation, Windows compatibility, DLL management, and graphics translation modular.
+6. Prioritize correctness before aggressive optimization.
+7. Implement features incrementally and test each subsystem.
+8. Avoid placeholder implementations for core execution functionality.
+9. Maintain compatibility across different Android ARM64 devices.
+10. Do not assume every Windows API or DirectX feature can be implemented immediately.
+11. Work exclusively inside the existing NexArch project.
+12. Inspect existing source code before modifying or creating files.
+13. Preserve existing working implementations.
+14. CPU-based graphics rendering is the current priority.
+15. GPU acceleration is future development and must not distract from the current implementation.
+16. Do not run a full APK build locally for testing, such as building the entire Android application. APK builds are performed in GitHub Actions.
+
+14. Final Objective
+
+Create NexArch, an independent Android-based Windows execution and compatibility platform capable of translating x86/x64 Windows applications into executable operations on ARM64 Android hardware.
+
+The ultimate goal is to allow users to install, configure, launch, and play compatible Windows PC games directly on their Android devices.
+
+The platform must provide:
+
+- x86/x64 CPU instruction translation.
+- Windows API compatibility.
+- EXE and DLL loading.
+- Windows runtime functionality.
+- CPU-based Windows graphics translation.
+- Software 2D and 3D rendering.
+- Android integration.
+- Mobile performance optimization.
+
+The immediate development priority is a functional CPU-based Windows compatibility and execution environment.
+
+GPU acceleration will be considered only as a future optional development stage.

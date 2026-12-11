@@ -1,0 +1,43 @@
+name: feature or phase task
+description: A capability, an optimization, or a task tied to a plan phase.
+labels: ["kind:feature"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - core / math
+        - memory / paging
+        - raster
+        - shading
+        - textures
+        - 2d
+        - 3d
+        - scheduling / governor
+        - android / jni
+        - tooling / bench
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should be true when this is done, stated measurably.
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Approach
+      description: Which module, which algorithm, which budget it must respect.
+  - type: input
+    id: phase
+    attributes:
+      label: Plan phase
+      placeholder: P3
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance gate
+      description: Numbers, not adjectives. e.g. p95 <= 8 ms at 720p on T606.

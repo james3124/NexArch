@@ -1,0 +1,22 @@
+[package]
+name = "gfx-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "gfx_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gfx-core.workspace = true
+gfx-engine.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+libc.workspace = true

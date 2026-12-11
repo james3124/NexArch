@@ -1,0 +1,34 @@
+name: bug report
+description: Something renders wrong, crashes, or misses its resource budget.
+labels: ["kind:bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Observed behavior, ideally with a screenshot or golden diff.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Scene, seed, tier, device, commit. `gfx-tools bench` output if relevant.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device / SoC / Android version
+      placeholder: Unisoc T606, 4 GB, Android 13
+  - type: input
+    id: budget
+    attributes:
+      label: Resource numbers
+      description: p50/p95 frame time, RSS, tier, swap delta.

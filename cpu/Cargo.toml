@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://example.invalid/cpu-gfx"
+
+[workspace.dependencies]
+nexarch-core = { path = "crates/nexarch-core" }
+nexarch-common = { path = "crates/nexarch-common" }
+nexarch-cpu = { path = "crates/cpu" }
+nexarch-windows = { path = "crates/windows" }
+nexarch-loader = { path = "crates/loader" }
+nexarch-graphics = { path = "crates/graphics" }
+nexarch-audio = { path = "crates/audio" }
+nexarch-input = { path = "crates/input" }
+nexarch-profiles = { path = "crates/profiles" }
+nexarch-logging = { path = "crates/logging" }
+gfx-android = { path = "crates/gfx-android" }
+gfx-tools = { path = "crates/gfx-tools" }
+gfx-core = { path = "crates/gfx-core" }
+gfx-mem = { path = "crates/gfx-mem" }
+gfx-simd = { path = "crates/gfx-simd" }
+gfx-raster = { path = "crates/gfx-raster" }
+gfx-shade = { path = "crates/gfx-shade" }
+gfx-tex = { path = "crates/gfx-tex" }
+gfx-2d = { path = "crates/gfx-2d" }
+gfx-3d = { path = "crates/gfx-3d" }
+gfx-sched = { path = "crates/gfx-sched" }
+gfx-engine = { path = "crates/gfx-engine" }
+bytemuck = { version = "1.25", features = ["derive"] }
+libc = "0.2"
+jni = "0.21"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+[profile.bench]
+inherits = "release"
+panic = "unwind"

@@ -1,0 +1,35 @@
+[package]
+name = "nexarch-android-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "nexarch_android_bridge"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nexarch-common.workspace = true
+nexarch-core.workspace = true
+nexarch-cpu.workspace = true
+nexarch-windows.workspace = true
+nexarch-loader.workspace = true
+nexarch-graphics.workspace = true
+nexarch-audio.workspace = true
+nexarch-input.workspace = true
+nexarch-logging.workspace = true
+gfx-core.workspace = true
+gfx-engine.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+libc.workspace = true
+gfx-android.workspace = true
+
+[dev-dependencies]
+gfx-tools.workspace = true

@@ -1,0 +1,39 @@
+[package]
+name = "gfx-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gfx-core.workspace = true
+gfx-mem.workspace = true
+gfx-simd.workspace = true
+gfx-raster.workspace = true
+gfx-shade.workspace = true
+gfx-tex.workspace = true
+gfx-2d.workspace = true
+gfx-3d.workspace = true
+gfx-sched.workspace = true
+gfx-engine.workspace = true
+nexarch-graphics.workspace = true
+
+[[bin]]
+name = "d3d-bench"
+path = "src/bin/d3d_bench.rs"
+
+[[bin]]
+name = "bench"
+path = "src/bin/bench.rs"
+
+[[bin]]
+name = "golden"
+path = "src/bin/golden.rs"
+
+[[bin]]
+name = "cook"
+path = "src/bin/cook.rs"
