@@ -33,6 +33,16 @@ class AppContainer(context: Application) {
      *  the NavHost (plan §17.2). */
     val pendingOpenGame = MutableStateFlow<String?>(null)
 
+    /** Deep-link / VIEW-intent URI awaiting routing (§9.1, A.4). */
+    val pendingDeepLink = MutableStateFlow<String?>(null)
+
+    /** File URI handed in by a VIEW intent, for the wizard (§9.1). */
+    val pendingImportUri = MutableStateFlow<android.net.Uri?>(null)
+
+    /** Folder picked in the browser's "Add to library" action; the
+     *  import wizard consumes and clears it (§9.2). */
+    val pendingImportFolder = MutableStateFlow<String?>(null)
+
     /** True when the previous run died uncleanly (§16.5); the
      *  NavHost shows a one-time recovery dialog and clears it. */
     val previousRunCrashed = MutableStateFlow(false)
@@ -63,6 +73,23 @@ class NexArchApplication : Application() {
 
         startupScope.launch {
             runCatching { container.libraryRepository.closeDanglingSessions() }
+            runCatching {
+                // Stale extraction/relocate staging from a killed run
+                // (plan §5.3): sibling temp folders next to games.
+                val parents = container.libraryRepository.gameFolders()
+                    .mapNotNull { it.parentFile }
+                    .distinct()
+                parents.forEach { parent ->
+                    parent.listFiles()?.forEach { child ->
+                        if (child.isDirectory &&
+                            (child.name.endsWith(".nexarch-tmp") ||
+                                child.name.endsWith(".nexarch-move"))
+                        ) {
+                            child.deleteRecursively()
+                        }
+                    }
+                }
+            }
             runCatching {
                 val keepDays = container.settings.current().logKeepDays
                 val folders = container.libraryRepository.gameFolders()

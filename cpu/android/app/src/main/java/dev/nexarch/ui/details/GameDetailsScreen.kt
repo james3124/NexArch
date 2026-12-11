@@ -1,5 +1,10 @@
 package dev.nexarch.ui.details
 
+import dev.nexarch.ui.components.BackButton
+
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.nexarch.ui.viewModelFactory
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,8 +33,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.core.content.FileProvider
 import dev.nexarch.data.files.CoverStore
 import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.GameState
@@ -50,10 +61,10 @@ fun GameDetailsScreen(
     coverStore: CoverStore,
     gameId: String,
 ) {
-    val viewModel = remember(repository) { GameDetailsViewModel(repository) }
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.clear() }
-    }
+    val viewModel: GameDetailsViewModel = viewModel(
+        factory = viewModelFactory { GameDetailsViewModel(repository) },
+    )
+    val context = LocalContext.current
     LaunchedEffect(gameId) { viewModel.load(gameId) }
 
     // Folder results from the browser (re-link / relocate targets).
@@ -87,7 +98,7 @@ fun GameDetailsScreen(
             TopAppBar(
                 title = { Text(game?.title ?: "Game") },
                 navigationIcon = {
-                    TextButton(onClick = { navController.popBackStack() }) { Text("←") }
+                    BackButton(onClick = { navController.popBackStack() })
                 },
             )
         },
@@ -172,6 +183,9 @@ fun GameDetailsScreen(
                     Text("Diagnostics")
                 }
                 TextButton(
+                    onClick = { openFolder(context, java.io.File(current.folderPath)) },
+                ) { Text("Open folder") }
+                TextButton(
                     onClick = {
                         navController.navigate(
                             "browse?pick=true&action=relocate&target=${current.id}",
@@ -190,15 +204,23 @@ fun GameDetailsScreen(
             onDismissRequest = { confirmRemove = false },
             title = { Text("Remove this game?") },
             text = {
-                Text("Only the library entry is removed. Game files and settings on disk stay untouched.")
+                Text("Remove only the library entry (files stay on disk), or remove the entry and delete the game folder from this device?")
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmRemove = false
-                        viewModel.remove(gameId) { navController.popBackStack() }
-                    },
-                ) { Text("Remove entry") }
+                Row {
+                    TextButton(
+                        onClick = {
+                            confirmRemove = false
+                            viewModel.remove(gameId) { navController.popBackStack() }
+                        },
+                    ) { Text("Remove entry only") }
+                    TextButton(
+                        onClick = {
+                            confirmRemove = false
+                            viewModel.deleteGameFiles { navController.popBackStack() }
+                        },
+                    ) { Text("Remove entry and delete files") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
@@ -273,4 +295,19 @@ private fun MetadataRow(label: String, value: String) {
             modifier = Modifier.weight(0.65f),
         )
     }
+}
+
+private fun openFolder(context: Context, folder: java.io.File) {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", folder)
+        }.getOrNull()
+        if (uri != null) {
+            setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+        } else {
+            setData(Uri.fromFile(folder))
+        }
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(intent) }
 }

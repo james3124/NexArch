@@ -3,13 +3,13 @@ package dev.nexarch.ui.library
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import dev.nexarch.domain.library.GameSort
 import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.Game
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -17,11 +17,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Library screen state (plan §3.5). Plain remembered class in M1;
- * converts to a lifecycle ViewModel with a factory in M3.
+ * Library screen state (plan §3.5), lifecycle-scoped.
  */
-class LibraryViewModel(private val repo: LibraryRepository) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
 
     var sort by mutableStateOf(GameSort.LAST_PLAYED)
         private set
@@ -50,7 +48,7 @@ class LibraryViewModel(private val repo: LibraryRepository) {
     }
 
     fun registerFolder(path: String) {
-        scope.launch {
+        viewModelScope.launch {
             val game = withContext(Dispatchers.IO) {
                 repo.registerFolder(File(path))
             }
@@ -59,16 +57,12 @@ class LibraryViewModel(private val repo: LibraryRepository) {
     }
 
     fun refresh() {
-        scope.launch(Dispatchers.IO) { repo.refreshStates() }
-    }
-
-    fun clear() {
-        scope.cancel()
+        viewModelScope.launch(Dispatchers.IO) { repo.refreshStates() }
     }
 
     private fun restart() {
         collectJob?.cancel()
-        collectJob = scope.launch {
+        collectJob = viewModelScope.launch {
             repo.observeGames(sort).collect { _games.value = it }
         }
     }

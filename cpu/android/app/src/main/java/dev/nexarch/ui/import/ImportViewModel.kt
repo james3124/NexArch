@@ -1,5 +1,8 @@
 package dev.nexarch.ui.import
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,6 +18,7 @@ import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.session.ProfilePreset
 import dev.nexarch.service.ImportBus
 import dev.nexarch.service.ImportService
+import dev.nexarch.util.Hashing
 import dev.nexarch.util.Paths
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,8 +36,7 @@ import java.io.File
 class ImportViewModel(
     private val context: Context,
     private val repo: LibraryRepository,
-) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+) : ViewModel() {
 
     var state by mutableStateOf<ImportState>(ImportState.Idle)
         private set
@@ -49,9 +52,12 @@ class ImportViewModel(
         private set
     var overwriteConfirmed by mutableStateOf(false)
         private set
+    var duplicateGameId by mutableStateOf<String?>(null)
+        private set
+    private var allowDuplicate = false
 
     init {
-        scope.launch {
+        viewModelScope.launch {
             ImportBus.state.collect { bus ->
                 if (bus !is ImportState.Idle) state = bus
             }
@@ -80,7 +86,7 @@ class ImportViewModel(
 
     fun onFolderPicked(path: String) {
         state = ImportState.Scanning(0, 0)
-        scope.launch {
+        viewModelScope.launch {
             val scanned = withContext(Dispatchers.IO) { ImportPlanner.planFolder(File(path)) }
             plan = scanned
             selectedExeRel = scanned.suggestedExeRel
@@ -94,7 +100,7 @@ class ImportViewModel(
     }
 
     fun onExePicked(uri: Uri) {
-        scope.launch {
+        viewModelScope.launch {
             val file = withContext(Dispatchers.IO) { Paths.resolveDocumentUri(uri) }
             if (file == null || !file.isFile) {
                 state = ImportState.Failed(ImportProblem.SourceUnreachable)
@@ -105,7 +111,7 @@ class ImportViewModel(
     }
 
     fun onZipPicked(uri: Uri) {
-        scope.launch {
+        viewModelScope.launch {
             state = ImportState.Scanning(0, 0)
             val zipFile = withContext(Dispatchers.IO) { resolveOrCopyZip(uri) }
             if (zipFile == null) {
@@ -133,25 +139,48 @@ class ImportViewModel(
                 putExtra(ImportService.EXTRA_DEST, current.sourceFolder.absolutePath)
                 putExtra(ImportService.EXTRA_TITLE, title)
                 putExtra(ImportService.EXTRA_PRESET, preset.label)
+                putExtra(
+                    ImportService.EXTRA_TITLE_CUSTOMISED,
+                    title != current.suggestedTitle,
+                )
             }
             ContextCompat.startForegroundService(context, intent)
         } else {
             state = ImportState.Registering
-            scope.launch {
+            viewModelScope.launch {
+                val exeRel = selectedExeRel ?: current.suggestedExeRel ?: ""
+                val exeFile = File(current.sourceFolder, exeRel)
+                val sha = withContext(Dispatchers.IO) {
+                    if (exeFile.isFile) Hashing.sha256(exeFile) else ""
+                }
+                val existing = withContext(Dispatchers.IO) { repo.findByExeHash(sha) }
+                if (existing != null && !allowDuplicate) {
+                    duplicateGameId = existing.id
+                    state = ImportState.Failed(ImportProblem.DuplicateHash)
+                    return@launch
+                }
                 val game = withContext(Dispatchers.IO) {
                     repo.registerPlanned(
                         folder = current.sourceFolder,
-                        exeRelPath = selectedExeRel ?: current.suggestedExeRel ?: "",
+                        exeRelPath = exeRel,
                         title = title,
                         presetName = preset.label,
                         engineKind = current.engineKind,
                         confidence = current.engineConfidence,
                         sizeBytes = current.totalBytes,
+                        sha256 = sha,
+                        titleCustomised = title != current.suggestedTitle,
                     )
                 }
                 state = ImportState.Done(game.id)
             }
         }
+    }
+
+    /** Register a second entry for an already-library executable (§8.4). */
+    fun registerAnyway() {
+        allowDuplicate = true
+        confirm()
     }
 
     fun cancel() {
@@ -165,11 +194,12 @@ class ImportViewModel(
         plan = null
         selectedExeRel = null
         overwriteConfirmed = false
+        allowDuplicate = false
+        duplicateGameId = null
         ImportBus.state.value = ImportState.Idle
         state = ImportState.Idle
     }
 
-    fun clear() = scope.cancel()
 
     /** Real path when resolvable; otherwise stream-copy into
      *  app-private imports (degraded mode, plan §14.4). */

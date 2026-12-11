@@ -19,6 +19,7 @@ data class SessionParams(
     val presetCode: Int = ProfilePreset.Medium.code,
     val stepBudget: Int = ProfilePreset.Medium.stepsPerFrame,
     val resolutionScale: Float = 1.0f,
+    val logLevel: String? = null,
 ) {
     fun toWire(): Array<String> = buildList {
         add("exe=$exe")
@@ -28,6 +29,7 @@ data class SessionParams(
         add("profile.preset=$presetCode")
         add("profile.steps=$stepBudget")
         add("res.scale=$resolutionScale")
+        logLevel?.let { add("log.level=$it") }
         args.forEachIndexed { index, arg -> add("arg.$index=$arg") }
         env.forEach { (key, value) -> add("env.$key=$value") }
     }.toTypedArray()
@@ -41,15 +43,22 @@ data class SessionParams(
 object LaunchFactory {
 
     /** Full-profile overload (M3): preset, custom step budget,
-     *  resolution scale, args, and env all come from the profile. */
-    fun build(game: Game, profile: GameProfile): SessionParams =
+     *  resolution scale, args, and env all come from the profile.
+     *  Global settings contribute env defaults (profile wins) and
+     *  the log level. */
+    fun build(
+        game: Game,
+        profile: GameProfile,
+        globalEnv: Map<String, String> = emptyMap(),
+        logLevel: String? = null,
+    ): SessionParams =
         build(
             game = game,
             preset = profile.preset,
             args = profile.args,
-            env = profile.env,
+            env = globalEnv + profile.env,
             resolutionScale = profile.resolutionScale,
-        ).copy(stepBudget = profile.stepBudget)
+        ).copy(stepBudget = profile.stepBudget, logLevel = logLevel)
 
     fun build(
         game: Game,

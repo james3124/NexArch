@@ -38,6 +38,7 @@ interface LibraryRepository {
         sizeBytes: Long,
         sha256: String = "",
         treeUri: String? = null,
+        titleCustomised: Boolean = false,
     ): Game
 
     /** Unregister only; game files and sidecar stay on disk. */
@@ -74,4 +75,7 @@ interface LibraryRepository {
     /** Re-point an entry after its folder was relocated (M7);
      *  verifies the executable hash when one is stored. */
     suspend fun relocateGame(gameId: String, newFolder: File): Game?
+
+    /** Existing library entry owning an exe SHA-256, if any (§8.4). */
+    suspend fun findByExeHash(sha256: String): Game?
 }

@@ -1,5 +1,9 @@
 package dev.nexarch.ui.library
 
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.nexarch.ui.viewModelFactory
+
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +18,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
@@ -60,14 +66,14 @@ fun LibraryScreen(
     repository: LibraryRepository,
     coverStore: CoverStore,
 ) {
-    val viewModel = remember(repository) { LibraryViewModel(repository) }
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.clear() }
-    }
+    val viewModel: LibraryViewModel = viewModel(
+        factory = viewModelFactory { LibraryViewModel(repository) },
+    )
 
     LaunchedEffect(Unit) { viewModel.refresh() }
 
     val games by viewModel.games.collectAsState()
+    var menuForGame by remember { mutableStateOf<Game?>(null) }
     val query = viewModel.query
     val visible = if (query.isBlank()) {
         games
@@ -150,11 +156,54 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(visible, key = { it.id }) { game ->
-                        GameCard(
-                            game = game,
-                            coverStore = coverStore,
-                            onClick = { navController.navigate("details/${game.id}") },
-                        )
+                        Box {
+                            GameCard(
+                                game = game,
+                                coverStore = coverStore,
+                                onClick = { navController.navigate("details/${game.id}") },
+                                onLongClick = { menuForGame = game },
+                            )
+                            DropdownMenu(
+                                expanded = menuForGame?.id == game.id,
+                                onDismissRequest = { menuForGame = null },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Play") },
+                                    onClick = {
+                                        menuForGame = null
+                                        navController.navigate("play?gameId=${game.id}")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Details") },
+                                    onClick = {
+                                        menuForGame = null
+                                        navController.navigate("details/${game.id}")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Edit profile") },
+                                    onClick = {
+                                        menuForGame = null
+                                        navController.navigate("profile/${game.id}")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Diagnostics") },
+                                    onClick = {
+                                        menuForGame = null
+                                        navController.navigate("diagnostics?gameId=${game.id}")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Remove…") },
+                                    onClick = {
+                                        menuForGame = null
+                                        navController.navigate("details/${game.id}")
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -163,7 +212,12 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun GameCard(game: Game, coverStore: CoverStore, onClick: () -> Unit) {
+private fun GameCard(
+    game: Game,
+    coverStore: CoverStore,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     val cover by produceState<android.graphics.Bitmap?>(
         initialValue = null,
         game.id,
@@ -173,7 +227,12 @@ private fun GameCard(game: Game, coverStore: CoverStore, onClick: () -> Unit) {
             coverStore.loadCover(File(game.folderPath))
         }
     }
-    Card(onClick = onClick) {
+    Card(
+        modifier = Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick,
+        ),
+    ) {
         Column(modifier = Modifier.padding(Dimens.spacingMd)) {
             Box(
                 modifier = Modifier

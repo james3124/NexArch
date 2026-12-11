@@ -1,5 +1,7 @@
 package dev.nexarch.ui.settings
 
+import dev.nexarch.ui.components.BackButton
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -123,7 +125,7 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                     )
                 },
                 navigationIcon = {
-                    TextButton(onClick = { navController.popBackStack() }) { Text("←") }
+                    BackButton(onClick = { navController.popBackStack() })
                 },
             )
         },

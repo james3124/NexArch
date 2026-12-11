@@ -1,5 +1,8 @@
 package dev.nexarch.ui.browse
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,8 +19,7 @@ import java.io.File
  * File explorer state (plan §7.4): current directory + sorted
  * listing, loaded off the main thread. Folders first, then name.
  */
-class BrowseViewModel {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+class BrowseViewModel : ViewModel() {
 
     var currentDir by mutableStateOf(Paths.defaultBrowseRoot())
         private set
@@ -46,11 +48,10 @@ class BrowseViewModel {
         }
     }
 
-    fun clear() = scope.cancel()
 
     private fun load() {
         val dir = currentDir
-        scope.launch {
+        viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     dir.listFiles()

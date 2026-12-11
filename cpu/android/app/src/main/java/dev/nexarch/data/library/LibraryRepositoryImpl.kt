@@ -80,12 +80,13 @@ class LibraryRepositoryImpl(
         sizeBytes: Long,
         sha256: String,
         treeUri: String?,
+        titleCustomised: Boolean,
     ): Game = withContext(Dispatchers.IO) {
         val exeFile = if (exeRelPath.isNotEmpty()) File(folder, exeRelPath) else null
         val game = Game(
             id = UUID.randomUUID().toString(),
             title = title.ifBlank { folder.name.ifBlank { "Game" } },
-            titleCustomised = title.isNotBlank(),
+            titleCustomised = titleCustomised,
             engineKind = engineKind,
             engineConfidence = confidence,
             exeRelPath = exeRelPath,
@@ -168,6 +169,12 @@ class LibraryRepositoryImpl(
             dao.upsert(updated)
             updated.toDomain()
         }
+
+    override suspend fun findByExeHash(sha256: String): Game? {
+        if (sha256.isEmpty()) return null
+        val id = dao.idByExeHash(sha256) ?: return null
+        return dao.byId(id)?.toDomain()
+    }
 
     override suspend fun profileFor(game: Game): GameProfile =
         withContext(Dispatchers.IO) {

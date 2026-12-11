@@ -78,22 +78,59 @@ import java.util.UUID
  * as a titled card instead of a silent black screen.
  */
 @Composable
-fun PlayScreen(container: AppContainer, gameId: String?, navController: androidx.navigation.NavController) {
+fun PlayScreen(
+    container: AppContainer,
+    gameId: String?,
+    exePath: String?,
+    navController: androidx.navigation.NavController,
+) {
     val context = LocalContext.current
 
-    val game by produceState<Game?>(initialValue = null, gameId) {
-        value = gameId?.let { container.libraryRepository.game(it) }
+    val game by produceState<Game?>(initialValue = null, gameId, exePath) {
+        value = when {
+            gameId != null -> container.libraryRepository.game(gameId)
+            exePath != null -> {
+                val file = File(exePath)
+                Game(
+                    id = "ephemeral",
+                    title = file.nameWithoutExtension.ifBlank { "Game" },
+                    exeRelPath = file.name,
+                    folderPath = file.parentFile?.absolutePath ?: ".",
+                )
+            }
+            else -> null
+        }
     }
-    val profile by produceState<GameProfile?>(initialValue = null, game?.id) {
-        value = game?.let { container.libraryRepository.profileFor(it) }
+    val profile by produceState<GameProfile?>(initialValue = null, game?.id, gameId, exePath) {
+        val current = game
+        value = when {
+            current == null -> null
+            gameId == null && exePath != null -> {
+                val globals = container.settings.current()
+                GameProfile(
+                    preset = globals.defaultPreset,
+                    stepBudget = globals.defaultStepBudget,
+                    resolutionScale = globals.resolutionScale,
+                    inputMode = globals.inputModeDefault,
+                    audioEnabled = globals.audioEnabled,
+                )
+            }
+            else -> container.libraryRepository.profileFor(current)
+        }
     }
     val params by produceState<Array<String>?>(initialValue = null, gameId, profile) {
         val currentGame = game
         val currentProfile = profile
+        val globals = container.settings.current()
         value = when {
             gameId == null -> emptyArray()
             currentGame == null || currentProfile == null -> null
-            else -> LaunchFactory.build(currentGame, currentProfile).toWire()
+            else -> LaunchFactory.build(
+                currentGame,
+                currentProfile,
+                globalEnv = globals.envOverrides,
+                logLevel = globals.logLevel.name,
+            ).toWire()
         }
     }
 
@@ -111,6 +148,7 @@ fun PlayScreen(container: AppContainer, gameId: String?, navController: androidx
             game = game,
             profile = profile,
             params = currentParams,
+            ephemeral = gameId == null,
             navController = navController,
         )
     }
@@ -122,6 +160,7 @@ private fun PlaySession(
     game: Game?,
     profile: GameProfile?,
     params: Array<String>,
+    ephemeral: Boolean,
     navController: androidx.navigation.NavController,
 ) {
     val context = LocalContext.current
@@ -200,8 +239,7 @@ private fun PlaySession(
             if (launchedNow && startedAt > 0L) {
                 val snapshot = profileSnapshot()
                 val started = startedAt
-                val endGameId = game?.id
-                val ephemeral = game == null
+                val endGameId = if (ephemeral) null else game?.id
                 // Fire-and-forget on a fresh scope: the composition
                 // scope may already be cancelling during dispose.
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
@@ -250,7 +288,7 @@ private fun PlaySession(
         var warnedFlat = false
         var warnedNoFrame = false
         while (currentCoroutineContext().isActive) {
-            delay(1_000)
+            delay(settingsForRotation.hudRefreshMs.toLong().coerceIn(100, 1_000))
             val next = SessionHandle.telemetry()
             telemetry = next
             if (!next.presented && next.sessionMs > 10_000 && !warnedNoFrame) {
@@ -319,7 +357,7 @@ private fun PlaySession(
 
     fun startLogPump() {
         val now = System.currentTimeMillis()
-        val file = if (game != null) {
+        val file = if (game != null && !ephemeral) {
             File(File(File(game.folderPath, ".nexarch"), "logs"), "session-$now.log")
         } else {
             File(File(context.filesDir, "ephemeral-logs"), "session-$now.log")
@@ -424,6 +462,12 @@ private fun PlaySession(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Button(onClick = { menuOpen = false }) { Text("Resume") }
+                        TextButton(
+                            onClick = {
+                                menuOpen = false
+                                nexView.restartSession()
+                            },
+                        ) { Text("Restart session") }
                         TextButton(
                             onClick = {
                                 if (keyboardShown) {
@@ -575,7 +619,7 @@ private fun PlaySession(
                                     gameId = game?.id,
                                     startedAt = startedAt,
                                     profileSnapshot = profileSnapshot(),
-                                    ephemeral = game == null,
+                                    ephemeral = ephemeral,
                                 ),
                             )
                         }

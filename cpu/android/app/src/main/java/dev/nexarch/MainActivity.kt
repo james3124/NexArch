@@ -40,8 +40,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleOpenIntent(intent: Intent?) {
+        val container = (application as NexArchApplication).container
         intent?.getStringExtra(ImportService.EXTRA_OPEN_GAME)?.let { gameId ->
-            (application as NexArchApplication).container.pendingOpenGame.value = gameId
+            container.pendingOpenGame.value = gameId
+        }
+        intent?.dataString?.let { uri ->
+            container.pendingDeepLink.value = uri
         }
     }
 

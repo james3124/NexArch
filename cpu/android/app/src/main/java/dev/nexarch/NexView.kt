@@ -28,6 +28,7 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private var choreographer: Choreographer? = null
     private var session = 0L
+    private var lastSurface: Surface? = null
     private var widthPx = 0
     private var heightPx = 0
     private var resumed = false
@@ -111,10 +112,20 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun startSession(surface: Surface) {
         if (session != 0L) return
+        lastSurface = surface
         val w = widthPx.takeIf { it > 0 } ?: this.width
         val h = heightPx.takeIf { it > 0 } ?: this.height
         // Non-zero token means the native render thread owns the window.
         session = NexBridge.nativeCreate(surface, launchParams, w, h, refreshHz)
+    }
+
+    /** Destroy and recreate the native session on the current
+     *  surface (in-game menu → Restart, plan §7.6). */
+    fun restartSession() {
+        val surface = lastSurface ?: return
+        stopSession()
+        startSession(surface)
+        if (resumed) startFrames()
     }
 
     private fun stopSession() {

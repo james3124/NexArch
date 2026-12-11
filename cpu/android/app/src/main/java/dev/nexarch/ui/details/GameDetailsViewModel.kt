@@ -1,5 +1,8 @@
 package dev.nexarch.ui.details
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+
 import dev.nexarch.data.extract.RelocateEngine
 import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.Game
@@ -23,22 +26,42 @@ sealed interface RelocateUiState {
 }
 
 /** Details screen state (plan §7.2). */
-class GameDetailsViewModel(private val repo: LibraryRepository) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+class GameDetailsViewModel(private val repo: LibraryRepository) : ViewModel() {
 
     private val _game = MutableStateFlow<Game?>(null)
     val game: StateFlow<Game?> = _game
 
     fun load(id: String) {
-        scope.launch {
+        viewModelScope.launch {
             _game.value = repo.game(id)
         }
     }
 
     fun remove(id: String, onDone: () -> Unit) {
-        scope.launch {
+        viewModelScope.launch {
             repo.remove(id)
             onDone()
+        }
+    }
+
+    /** Guarded delete-files removal (plan §10.4): only the registered
+     *  folder, only when it still contains the registered exe and
+     *  does not contain another library game's folder. */
+    fun deleteGameFiles(onDone: () -> Unit) {
+        val current = _game.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val folder = File(current.folderPath)
+            val exe = File(folder, current.exeRelPath)
+            val others = repo.gameFolders()
+                .filter { it.absolutePath != current.folderPath }
+            val containsOther = others.any {
+                it.absolutePath.startsWith(folder.absolutePath + File.separator)
+            }
+            val safe = folder.isDirectory && exe.isFile && !containsOther &&
+                folder.absolutePath.length > 1
+            if (safe) folder.deleteRecursively()
+            repo.remove(current.id)
+            withContext(Dispatchers.Main) { onDone() }
         }
     }
 
@@ -49,7 +72,7 @@ class GameDetailsViewModel(private val repo: LibraryRepository) {
     /** Re-point this game at a moved folder (plan §8.9). */
     fun relink(path: String) {
         val current = _game.value ?: return
-        scope.launch {
+        viewModelScope.launch {
             withContext(Dispatchers.IO) { repo.relinkGame(current.id, File(path)) }
             load(current.id)
         }
@@ -62,7 +85,7 @@ class GameDetailsViewModel(private val repo: LibraryRepository) {
         val dest = File(File(destParentPath), oldFolder.name)
         relocateCancelled.set(false)
         _relocateState.value = RelocateUiState.Running(0, 0)
-        scope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 RelocateEngine().copy(oldFolder, dest, relocateCancelled) { done, total ->
                     _relocateState.value = RelocateUiState.Running(done, total)
@@ -95,11 +118,10 @@ class GameDetailsViewModel(private val repo: LibraryRepository) {
 
     fun deleteOriginalFolder() {
         val state = _relocateState.value as? RelocateUiState.AwaitingDeleteConfirm ?: return
-        scope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
             runCatching { state.oldFolder.deleteRecursively() }
             _relocateState.value = RelocateUiState.Idle
         }
     }
 
-    fun clear() = scope.cancel()
 }

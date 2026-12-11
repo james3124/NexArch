@@ -1,5 +1,7 @@
 package dev.nexarch.ui.diagnostics
 
+import dev.nexarch.ui.components.BackButton
+
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -96,7 +98,7 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
             TopAppBar(
                 title = { Text("Diagnostics") },
                 navigationIcon = {
-                    TextButton(onClick = onBack) { Text("←") }
+                    BackButton(onClick = onBack)
                 },
                 actions = {
                     TextButton(onClick = { exportBundle() }) { Text("Export") }
@@ -210,14 +212,19 @@ private fun SessionDetailDialog(
     folder: String?,
     onDismiss: () -> Unit,
 ) {
-    val logText by produceState(initialValue = "", session.id) {
-        value = withContext(Dispatchers.IO) {
-            val file = container.diagnosticsStore.sessionLogFile(
-                folder?.let(::File),
-                session.startedAt,
-            )
-            readTail(file)
-        }
+    val logFile = container.diagnosticsStore.sessionLogFile(
+        folder?.let(::File),
+        session.startedAt,
+    )
+    var logText by remember(session.id) { mutableStateOf("") }
+    var nextChunkStart by remember(session.id) { mutableStateOf<Long?>(null) }
+    var hasEarlier by remember(session.id) { mutableStateOf(false) }
+    val dialogScope = androidx.compose.runtime.rememberCoroutineScope()
+    LaunchedEffect(session.id, folder) {
+        val loaded = withContext(Dispatchers.IO) { readChunkEndingAt(logFile, null) }
+        logText = loaded.first
+        nextChunkStart = loaded.second
+        hasEarlier = loaded.second > 0
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -239,6 +246,19 @@ private fun SessionDetailDialog(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(top = Dimens.spacingMd),
                 )
+                if (hasEarlier) {
+                    TextButton(
+                        onClick = {
+                            val end = nextChunkStart
+                            dialogScope.launch(Dispatchers.IO) {
+                                val (older, start) = readChunkEndingAt(logFile, end)
+                                logText = older + logText
+                                nextChunkStart = start
+                                hasEarlier = start > 0
+                            }
+                        },
+                    ) { Text("Load earlier log") }
+                }
                 Text(
                     logText.ifEmpty { "(no log captured for this session)" },
                     style = MaterialTheme.typography.bodySmall,
@@ -251,14 +271,19 @@ private fun SessionDetailDialog(
     )
 }
 
-private fun readTail(file: File, maxBytes: Long = 64 * 1024): String {
-    if (!file.isFile) return ""
+private fun readChunkEndingAt(
+    file: File,
+    endOffset: Long?,
+    chunk: Long = 64 * 1024,
+): Pair<String, Long> {
+    if (!file.isFile) return "" to 0L
     return RandomAccessFile(file, "r").use { random ->
-        val start = (random.length() - maxBytes).coerceAtLeast(0L)
+        val end = (endOffset ?: random.length()).coerceIn(0, random.length())
+        val start = (end - chunk).coerceAtLeast(0L)
         random.seek(start)
-        val bytes = ByteArray((random.length() - start).toInt())
+        val bytes = ByteArray((end - start).toInt())
         random.readFully(bytes)
-        bytes.toString(Charsets.UTF_8)
+        bytes.toString(Charsets.UTF_8) to start
     }
 }
 

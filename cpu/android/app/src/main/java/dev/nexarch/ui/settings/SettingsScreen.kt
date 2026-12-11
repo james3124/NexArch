@@ -1,5 +1,10 @@
 package dev.nexarch.ui.settings
 
+import dev.nexarch.ui.components.BackButton
+
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.nexarch.ui.viewModelFactory
+
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -48,10 +53,9 @@ import dev.nexarch.util.Paths
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(settingsRepository: SettingsRepository, onBack: () -> Unit) {
-    val viewModel = remember(settingsRepository) { SettingsViewModel(settingsRepository) }
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.clear() }
-    }
+    val viewModel: SettingsViewModel = viewModel(
+        factory = viewModelFactory { SettingsViewModel(settingsRepository) },
+    )
     val settings by viewModel.settings.collectAsState()
     val context = LocalContext.current
 
@@ -83,7 +87,7 @@ fun SettingsScreen(settingsRepository: SettingsRepository, onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("Settings") },
                 navigationIcon = {
-                    TextButton(onClick = onBack) { Text("←") }
+                    BackButton(onClick = onBack)
                 },
             )
         },

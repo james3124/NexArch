@@ -1,5 +1,8 @@
 package dev.nexarch.ui.settings
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+
 import dev.nexarch.data.settings.Settings
 import dev.nexarch.data.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -12,21 +15,19 @@ import kotlinx.coroutines.launch
 
 /** Settings screen state (plan §3.5). Plain remembered class in
  *  M3; converts to a lifecycle ViewModel with a factory later. */
-class SettingsViewModel(private val repo: SettingsRepository) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+class SettingsViewModel(private val repo: SettingsRepository) : ViewModel() {
 
     private val _settings = MutableStateFlow(Settings.DEFAULT)
     val settings: StateFlow<Settings> = _settings
 
     init {
-        scope.launch {
+        viewModelScope.launch {
             repo.settings.collect { _settings.value = it }
         }
     }
 
     fun update(transform: (Settings) -> Settings) {
-        scope.launch { repo.update(transform) }
+        viewModelScope.launch { repo.update(transform) }
     }
 
-    fun clear() = scope.cancel()
 }

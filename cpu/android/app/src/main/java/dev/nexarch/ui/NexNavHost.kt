@@ -36,6 +36,7 @@ import dev.nexarch.ui.play.PlayScreen
 import dev.nexarch.ui.settings.ProfileEditorScreen
 import dev.nexarch.ui.settings.SettingsScreen
 import dev.nexarch.ui.theme.Dimens
+import kotlinx.coroutines.flow.first
 
 /**
  * Shell navigation graph (plan §3.4). Until onboarding completes,
@@ -65,6 +66,30 @@ fun NexNavHost() {
             if (id != null && onboardingDone) {
                 container.pendingOpenGame.value = null
                 navController.navigate("details/$id")
+            }
+        }
+    }
+
+    // Deep links and VIEW intents (plan §9.1, Appendix A.4). Everything
+    // arrives as a tap-equivalent navigation — users never type these.
+    LaunchedEffect(container.pendingDeepLink) {
+        container.pendingDeepLink.collect { link ->
+            if (link != null && onboardingDone) {
+                container.pendingDeepLink.value = null
+                when {
+                    link.startsWith("nexarch://play/") ->
+                        navController.navigate(
+                            "play?gameId=${link.removePrefix("nexarch://play/")}",
+                        )
+                    link.startsWith("nexarch://import") ->
+                        navController.navigate("import")
+                    link.startsWith("nexarch://diagnostics") ->
+                        navController.navigate("diagnostics")
+                    else -> {
+                        container.pendingImportUri.value = android.net.Uri.parse(link)
+                        navController.navigate("import")
+                    }
+                }
             }
         }
     }
@@ -124,16 +149,26 @@ fun NexNavHost() {
             )
         }
         composable(
-            route = "play?gameId={gameId}",
+            route = "play?gameId={gameId}&exe={exe}",
             arguments = listOf(
                 navArgument("gameId") {
                     type = NavType.StringType
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("exe") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { entry ->
-            PlayScreen(container, entry.arguments?.getString("gameId"), navController)
+            PlayScreen(
+                container,
+                entry.arguments?.getString("gameId"),
+                entry.arguments?.getString("exe"),
+                navController,
+            )
         }
         composable("settings") {
             SettingsScreen(container.settings) { navController.popBackStack() }
@@ -163,6 +198,15 @@ fun NexNavHost() {
             ),
         ) { entry ->
             val action = entry.arguments?.getString("action").orEmpty()
+            val recentGames by androidx.compose.runtime.produceState(
+                initialValue = emptyList<dev.nexarch.domain.model.Game>(),
+            ) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    container.libraryRepository
+                        .observeGames(dev.nexarch.domain.library.GameSort.LAST_PLAYED)
+                        .first()
+                }
+            }
             FileBrowserScreen(
                 pick = entry.arguments?.getBoolean("pick") ?: false,
                 onPicked = { file ->
@@ -176,6 +220,17 @@ fun NexNavHost() {
                     navController.popBackStack()
                 },
                 onBack = { navController.popBackStack() },
+                recentGames = recentGames,
+                onOpenGame = { id -> navController.navigate("details/$id") },
+                onRunExe = { file ->
+                    navController.navigate(
+                        "play?exe=${android.net.Uri.encode(file.absolutePath)}",
+                    )
+                },
+                onAddToLibrary = { folder ->
+                    container.pendingImportFolder.value = folder.absolutePath
+                    navController.navigate("import")
+                },
             )
         }
         composable("import") { ImportWizardScreen(navController, container) }

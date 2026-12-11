@@ -192,6 +192,7 @@ struct ParsedParams {
     scale: Option<f32>,
     args: Vec<String>,
     env: Vec<(String, String)>,
+    log_level: Option<String>,
 }
 
 fn parse_params(items: &[String]) -> ParsedParams {
@@ -208,6 +209,7 @@ fn parse_params(items: &[String]) -> ParsedParams {
             "title" => parsed.title = Some(value.to_owned()),
             "profile.preset" => parsed.preset = value.parse().ok(),
             "profile.steps" => parsed.steps = value.parse().ok(),
+            "log.level" => parsed.log_level = Some(value.to_owned()),
             "res.scale" => parsed.scale = value.parse().ok(),
             _ => {
                 if let Some(index) = key.strip_prefix("arg.") {
@@ -277,6 +279,16 @@ fn apply_launch(
     }
     for (key, value) in &params.env {
         core.win32.env.set(key, value);
+    }
+    if let Some(level_name) = &params.log_level {
+        let level = match level_name.to_ascii_lowercase().as_str() {
+            "error" => nexarch_logging::Level::Error,
+            "warn" => nexarch_logging::Level::Warn,
+            "debug" => nexarch_logging::Level::Debug,
+            "trace" => nexarch_logging::Level::Trace,
+            _ => nexarch_logging::Level::Info,
+        };
+        core.logger.set_level(level);
     }
     Ok(())
 }

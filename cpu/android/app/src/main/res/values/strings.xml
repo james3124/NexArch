@@ -9,7 +9,7 @@
     <string name="launch">Launch</string>
     <string name="settings_title">Settings</string>
     <string name="settings_stub">Settings arrive with the next milestone. The engine runs with the built-in profiles for now.</string>
-    <string name="play_stub_note">Game library arrives with the next milestone. Launch starts the bridge session with the selected profile, exactly as before.</string>
+    <string name="play_stub_note">CPU-rasterized framebuffer. Launch starts the session with the selected profile.</string>
     <string name="profile_low">Low</string>
     <string name="profile_medium">Medium</string>
     <string name="profile_high">High</string>

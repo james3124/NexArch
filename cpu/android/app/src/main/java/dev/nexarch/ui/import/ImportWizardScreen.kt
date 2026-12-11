@@ -1,5 +1,10 @@
 package dev.nexarch.ui.import
 
+import dev.nexarch.ui.components.BackButton
+
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.nexarch.ui.viewModelFactory
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -51,12 +56,11 @@ import kotlinx.coroutines.flow.collectLatest
 @Composable
 fun ImportWizardScreen(navController: NavController, container: AppContainer) {
     val context = LocalContext.current
-    val viewModel = remember(context, container) {
-        ImportViewModel(context.applicationContext, container.libraryRepository)
-    }
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.clear() }
-    }
+    val viewModel: ImportViewModel = viewModel(
+        factory = viewModelFactory {
+            ImportViewModel(context.applicationContext, container.libraryRepository)
+        },
+    )
 
     // Folder picked in the browser (pick mode) returns here.
     val wizardEntry = navController.currentBackStackEntry
@@ -69,6 +73,29 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                     viewModel.onFolderPicked(path)
                 }
             }
+    }
+
+    LaunchedEffect(container.pendingImportFolder, viewModel) {
+        container.pendingImportFolder.collect { path ->
+            if (path != null) {
+                container.pendingImportFolder.value = null
+                viewModel.onFolderPicked(path)
+            }
+        }
+    }
+
+    LaunchedEffect(container.pendingImportUri, viewModel) {
+        container.pendingImportUri.collect { uri ->
+            if (uri != null) {
+                container.pendingImportUri.value = null
+                val name = uri.lastPathSegment?.lowercase().orEmpty()
+                if (name.endsWith(".zip")) {
+                    viewModel.onZipPicked(uri)
+                } else {
+                    viewModel.onExePicked(uri)
+                }
+            }
+        }
     }
 
     val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -108,12 +135,12 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
             TopAppBar(
                 title = { Text("Add game") },
                 navigationIcon = {
-                    TextButton(
+                    BackButton(
                         onClick = {
                             if (state !is ImportState.Idle) viewModel.cancel()
                             navController.popBackStack()
                         },
-                    ) { Text("←") }
+                    )
                 },
             )
         },
@@ -293,6 +320,18 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
+                    if (current.problem is ImportProblem.DuplicateHash) {
+                        Button(
+                            onClick = {
+                                viewModel.duplicateGameId?.let { id ->
+                                    navController.navigate("details/$id")
+                                }
+                            },
+                        ) { Text("Open existing game") }
+                        TextButton(onClick = viewModel::registerAnyway) {
+                            Text("Register another entry anyway")
+                        }
+                    }
                     Button(onClick = viewModel::reset) { Text("Choose a different source") }
                 }
 

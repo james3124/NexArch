@@ -5,10 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import dev.nexarch.MainActivity
 import dev.nexarch.NexArchApplication
@@ -44,6 +46,7 @@ class ImportService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cancelled = AtomicBoolean(false)
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -69,6 +72,14 @@ class ImportService : Service() {
             return START_NOT_STICKY
         }
         startForegroundWith(buildNotification("Extracting…", 0, 0))
+        // Partial wake lock while actively extracting (plan §17.4);
+        // released in the finally below and on destroy.
+        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nexarch:import")
+            .apply {
+                setReferenceCounted(false)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
         scope.launch {
             try {
                 ImportBus.state.value = ImportState.Registering
@@ -95,6 +106,7 @@ class ImportService : Service() {
                         engineKind = plan.engineKind,
                         confidence = plan.engineConfidence,
                         sizeBytes = plan.totalBytes,
+                        titleCustomised = intent?.getBooleanExtra(EXTRA_TITLE_CUSTOMISED, false) ?: false,
                     )
                 }
                 ImportBus.state.value = ImportState.Done(game.id)
@@ -109,6 +121,7 @@ class ImportService : Service() {
                 ImportBus.state.value = ImportState.Failed(ImportProblem.SourceUnreachable)
                 notifyFailed("Import failed: ${e.message ?: "unknown error"}")
             } finally {
+                releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(startId)
             }
@@ -118,8 +131,14 @@ class ImportService : Service() {
 
     override fun onDestroy() {
         cancelled.set(true)
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.release() }
+        wakeLock = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -197,9 +216,11 @@ class ImportService : Service() {
         const val EXTRA_ZIP = "zip"
         const val EXTRA_DEST = "dest"
         const val EXTRA_TITLE = "title"
+        const val EXTRA_TITLE_CUSTOMISED = "title_customised"
         const val EXTRA_PRESET = "preset"
         const val EXTRA_OPEN_GAME = "open_game"
         private const val CHANNEL_ID = "imports"
         private const val NOTIF_ID = 1001
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
     }
 }
