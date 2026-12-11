@@ -55,6 +55,13 @@ class ArchiveExtractor {
                     if (isSymlink(entry)) {
                         throw ExtractException(ImportProblem.ExtractionUnsafe)
                     }
+                    if (entry.size < 0 ||
+                        (entry.compressedSize > 0 &&
+                            entry.size > entry.compressedSize * 1000 &&
+                            entry.size > 10 * 1024 * 1024)
+                    ) {
+                        throw ExtractException(ImportProblem.ExtractionUnsafe)
+                    }
                     if (entry.isDirectory) {
                         target.mkdirs()
                     } else {
@@ -81,12 +88,21 @@ class ArchiveExtractor {
             }
         }
 
-        // Atomic-enough publish: same filesystem, sibling rename.
-        if (destDir.exists()) destDir.deleteRecursively()
-        if (!staging.renameTo(destDir)) {
+        // Atomic publish: swap the staging tree into place, keeping
+        // the previous destination restorable until the swap lands.
+        val backup = File(parent, destDir.name + ".nexarch-old")
+        backup.deleteRecursively()
+        val hadDest = destDir.exists()
+        if (hadDest && !destDir.renameTo(backup)) {
             staging.deleteRecursively()
             throw ExtractException(ImportProblem.ExtractionUnsafe)
         }
+        if (!staging.renameTo(destDir)) {
+            if (hadDest) backup.renameTo(destDir)
+            staging.deleteRecursively()
+            throw ExtractException(ImportProblem.ExtractionUnsafe)
+        }
+        if (hadDest) backup.deleteRecursively()
     }
 
     private fun isSymlink(entry: java.util.zip.ZipEntry): Boolean {

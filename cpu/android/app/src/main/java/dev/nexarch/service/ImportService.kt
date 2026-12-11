@@ -98,6 +98,22 @@ class ImportService : Service() {
                 val game = withContext(Dispatchers.IO) {
                     val plan = ImportPlanner.planFolder(File(destPath))
                     val container = (application as NexArchApplication).container
+                    val suggestedRel = plan.suggestedExeRel.orEmpty()
+                    val exeFile = File(destPath, suggestedRel)
+                    val sha = if (exeFile.isFile) {
+                        dev.nexarch.util.Hashing.sha256(exeFile)
+                    } else {
+                        ""
+                    }
+                    val existing = if (sha.isNotEmpty()) {
+                        container.libraryRepository.findByExeHash(sha)
+                    } else {
+                        null
+                    }
+                    if (existing != null) {
+                        File(destPath).deleteRecursively()
+                        throw ExtractException(ImportProblem.DuplicateHash)
+                    }
                     container.libraryRepository.registerPlanned(
                         folder = File(destPath),
                         exeRelPath = plan.suggestedExeRel ?: "",
@@ -110,11 +126,13 @@ class ImportService : Service() {
                     )
                 }
                 ImportBus.state.value = ImportState.Done(game.id)
+                dev.nexarch.util.ShellLog.log("import", "registered ${game.title}")
                 (application as NexArchApplication).container.pendingOpenGame.value = game.id
                 notifyDone(game.title, game.id)
             } catch (e: ExtractCancelled) {
                 ImportBus.state.value = ImportState.Cancelled
             } catch (e: ExtractException) {
+                dev.nexarch.util.ShellLog.log("import", "failed ${e.problem}")
                 ImportBus.state.value = ImportState.Failed(e.problem)
                 notifyFailed("Import failed")
             } catch (e: Exception) {

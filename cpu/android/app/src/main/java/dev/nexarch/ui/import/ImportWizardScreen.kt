@@ -75,6 +75,17 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
             }
     }
 
+    LaunchedEffect(wizardEntry, viewModel) {
+        wizardEntry?.savedStateHandle
+            ?.getStateFlow<String?>("dest_folder", null)
+            ?.collectLatest { path ->
+                if (path != null) {
+                    wizardEntry.savedStateHandle["dest_folder"] = null
+                    viewModel.setDestParent(path)
+                }
+            }
+    }
+
     LaunchedEffect(container.pendingImportFolder, viewModel) {
         container.pendingImportFolder.collect { path ->
             if (path != null) {
@@ -98,6 +109,19 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
         }
     }
 
+    val treeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            dev.nexarch.util.Paths.persistTreeUri(context, uri)
+            val folder = dev.nexarch.util.Paths.resolveTreeUri(uri)
+            if (folder != null) {
+                viewModel.onFolderPicked(folder.absolutePath)
+            } else {
+                viewModel.failSourceUnreachable()
+            }
+        }
+    }
     val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::onZipPicked)
     }
@@ -162,6 +186,9 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                     Button(onClick = { navController.navigate("browse?pick=true") }) {
                         Text("Game folder on this device")
                     }
+                    Button(onClick = { treeLauncher.launch(null) }) {
+                        Text("Choose via system picker")
+                    }
                     Button(onClick = { launchZipPicker() }) {
                         Text("ZIP archive (extracted in place)")
                     }
@@ -190,10 +217,16 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
                     if (plan.archiveFile != null) {
                         Text("Archive will be extracted in place to:", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            plan.sourceFolder.absolutePath,
+                            viewModel.destParentPath?.let { "$it/${plan.sourceFolder.name}" }
+                                ?: plan.sourceFolder.absolutePath,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        TextButton(
+                            onClick = {
+                                navController.navigate("browse?pick=true&action=dest")
+                            },
+                        ) { Text("Choose extraction folder…") }
                         Text(
                             "Executable is auto-detected after extraction.",
                             style = MaterialTheme.typography.bodySmall,

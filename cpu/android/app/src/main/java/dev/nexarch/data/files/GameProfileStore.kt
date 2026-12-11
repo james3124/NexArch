@@ -21,7 +21,17 @@ class GameProfileStore {
         val file = profileFile(folder)
         if (!file.isFile) return GameProfile.defaultsFor(engine)
         return runCatching {
-            GameProfile.fromJson(JSONObject(file.readText()))
+            val json = JSONObject(file.readText())
+            if (json.optInt("schema", 1) > GameProfile.CURRENT_SCHEMA) {
+                // Newer-than-known schema: fall back to defaults
+                // rather than half-applying unknown fields (§10.5).
+                dev.nexarch.util.ShellLog.log(
+                    "profile",
+                    "newer schema in ${file.absolutePath}; using defaults",
+                )
+                return@runCatching GameProfile.defaultsFor(engine)
+            }
+            GameProfile.fromJson(json)
         }.getOrDefault(GameProfile.defaultsFor(engine))
     }
 

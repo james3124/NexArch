@@ -29,7 +29,7 @@ use gfx_android::ffi::{
     ANativeWindow_fromSurface, ANativeWindow_getHeight, ANativeWindow_getWidth,
     ANativeWindow_release,
 };
-use gfx_core::{InputEvent, InputRing};
+use gfx_core::{InputEvent, InputRing, Surface};
 use jni::JNIEnv;
 use jni::objects::{JClass, JFloatArray, JObject, JObjectArray, JString};
 use jni::sys::{JNIEnv as RawJniEnv, jbyteArray, jfloat, jint, jlong, jobject};
@@ -64,16 +64,35 @@ struct Shared {
     control: Mutex<Control>,
     wake: Condvar,
     telemetry: Mutex<TelemetryState>,
+    /// Bridge-side audio counters for `nativeAudioStats` (§11.2):
+    /// cumulative frames read by the Kotlin consumer and underruns
+    /// observed at drain time (read returned 0 while samples queued).
+    audio_frames_read: AtomicU64,
+    audio_underruns: AtomicU64,
     /// Undrained engine log text, appended by the render thread and
     /// popped by `nativeDrainLog` (plan §16.2).
     log_buffer: Mutex<String>,
     /// Entries already copied from the session logger.
     log_seen: Mutex<usize>,
     pending_resize: Mutex<Option<(u32, u32)>>,
-    /// Set by `nativeCaptureFrame`; the render thread captures on
-    /// its next frame and stores `[w][h]LE + RGBA` here.
-    capture_requested: AtomicBool,
-    capture_result: Mutex<Option<Vec<u8>>>,
+    /// `res.scale` factor for this session (1.0 = window size), applied
+    /// to buffer geometry at create and on every resize.
+    resolution_scale: f32,
+    /// Generation awaiting capture by the render thread (0 = none).
+    /// `nativeCaptureFrame` allocates a fresh generation per call, the
+    /// render thread takes it before the frame it captures, and results
+    /// are tagged with it — so a late serve for a timed-out caller can
+    /// never be delivered to the next caller as if it were fresh.
+    capture_requested: Mutex<u64>,
+    /// Served capture `(generation, [w][h]LE + RGBA)`, woken on
+    /// `capture_cv`. Single slot, guarded by `capture_serial` callers.
+    capture_result: Mutex<Option<(u64, Vec<u8>)>>,
+    capture_cv: Condvar,
+    /// Serializes `nativeCaptureFrame` callers so two captures cannot
+    /// steal each other's single-slot result. Held only by JNI callers
+    /// (the render thread never takes it), for at most one wait deadline.
+    capture_serial: Mutex<()>,
+    capture_seq: AtomicU64,
     /// Text queued by `nativeTextInput`, applied as key events.
     text_queue: Mutex<std::collections::VecDeque<String>>,
     /// Latest host gamepad snapshots per slot (plan §12.2), applied
@@ -117,6 +136,8 @@ impl Shared {
         let mut ctl = lock(&self.control);
         ctl.paused = true;
         ctl.frame_pending = false;
+        // Typed-ahead IME text must not burst-deliver after resume.
+        lock(&self.text_queue).clear();
     }
 
     fn resume(&self) {
@@ -130,6 +151,23 @@ impl Shared {
         ctl.shutdown = true;
         ctl.frame_pending = false;
         self.wake.notify_one();
+    }
+
+    /// Take the pending capture generation (0 if none). Render thread only.
+    fn take_capture_request(&self) -> u64 {
+        let mut requested = lock(&self.capture_requested);
+        let generation = *requested;
+        *requested = 0;
+        generation
+    }
+
+    /// Publish a served capture and wake its waiter. Render thread only.
+    fn store_capture_result(&self, generation: u64, packed: Vec<u8>) {
+        {
+            let mut result = lock(&self.capture_result);
+            *result = Some((generation, packed));
+        }
+        self.capture_cv.notify_all();
     }
 
     /// Copy newly logged entries from the session into the drain buffer.
@@ -160,6 +198,12 @@ impl Shared {
 
 const MAX_LOG_BUFFER_BYTES: usize = 1 << 20;
 
+/// Bounds for IME text waiting for the render thread. Commits are short
+/// (usually one character); without a cap, text typed while paused or
+/// after the render loop exits would grow the queue without limit.
+const MAX_TEXT_QUEUE_MESSAGES: usize = 64;
+const MAX_TEXT_QUEUE_BYTES: usize = 4096;
+
 struct SessionSlot {
     shared: Arc<Shared>,
     input: Arc<InputRing>,
@@ -177,6 +221,11 @@ static STEP_BUDGET: AtomicU64 = AtomicU64::new(0);
 static AUDIO_ENABLED: AtomicBool = AtomicBool::new(true);
 /// Last bridge error (Appendix A.2 codes).
 static LAST_ERROR: AtomicI32 = AtomicI32::new(0);
+/// Last measured `destroy()` join duration in ms (§11.5 telemetry).
+static DESTROY_MS: AtomicU64 = AtomicU64::new(0);
+/// Env overrides queued by `nativeSetEnv` before create; drained
+/// (merged over params env) by the next `apply_launch`.
+static PENDING_ENV: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 fn contain<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
@@ -285,6 +334,9 @@ fn apply_launch(
     for (key, value) in &params.env {
         core.win32.env.set(key, value);
     }
+    for (key, value) in lock(&PENDING_ENV).drain(..) {
+        core.win32.env.set(&key, &value);
+    }
     if let Some(level_name) = &params.log_level {
         let level = match level_name.to_ascii_lowercase().as_str() {
             "error" => nexarch_logging::Level::Error,
@@ -294,6 +346,13 @@ fn apply_launch(
             _ => nexarch_logging::Level::Info,
         };
         core.logger.set_level(level);
+    }
+    if let Some(title) = &params.title {
+        core.logger.log(
+            nexarch_logging::Level::Info,
+            "session",
+            &format!("launch title={title}"),
+        );
     }
     Ok(())
 }
@@ -381,19 +440,34 @@ fn create(
     }
 
     let _ = refresh; // frames are choreographer-paced; the clock reads device time
-    let native_surface = AndroidSurface::new(window, w, h);
+    // Resolution scale (plan §15.2): render at a fraction of the window
+    // size. The scaled size must go on the *surface*, not only on
+    // `SessionConfig`: `Device::new` (gfx-engine) overrides config
+    // width/height from `surface.size()` and calls
+    // `setBuffersGeometry` with it, and the graphics viewport is taken
+    // from the surface too — a scaled config over a full-size surface
+    // was silently discarded and rendered at window size. With the
+    // surface itself scaled, the engine renders into the smaller buffer
+    // (Q4 tier = direct path, no `present_scaled` upscale) and the
+    // window system scales that buffer up to the `SurfaceView` frame.
+    // Non-finite scales are ignored rather than collapsing to 1x1.
+    let scale_factor = parsed
+        .scale
+        .filter(|s| s.is_finite())
+        .map(|s| s.clamp(0.05, 1.0))
+        .unwrap_or(1.0);
+    let (surface_w, surface_h) = if scale_factor < 1.0 {
+        (
+            ((w as f32 * scale_factor).round().max(1.0)) as u32,
+            ((h as f32 * scale_factor).round().max(1.0)) as u32,
+        )
+    } else {
+        (w, h)
+    };
+    let native_surface = AndroidSurface::new(window, surface_w, surface_h);
     let mut config = SessionConfig::default();
-    config.width = w;
-    config.height = h;
-    // Resolution scale (plan §15.2): render the guest surface at a
-    // fraction of the window size; present upscales to the window.
-    if let Some(scale) = parsed.scale {
-        let scale = scale.clamp(0.05, 1.0);
-        if scale < 1.0 {
-            config.width = ((w as f32 * scale).round().max(1.0)) as u32;
-            config.height = ((h as f32 * scale).round().max(1.0)) as u32;
-        }
-    }
+    config.width = surface_w;
+    config.height = surface_h;
 
     let mut session = match NativeSession::new(native_surface, config) {
         Ok(session) => session,
@@ -427,11 +501,17 @@ fn create(
         control: Mutex::new(Control::default()),
         wake: Condvar::new(),
         telemetry: Mutex::new(TelemetryState::default()),
+        audio_frames_read: AtomicU64::new(0),
+        audio_underruns: AtomicU64::new(0),
         log_buffer: Mutex::new(String::new()),
         log_seen: Mutex::new(0),
         pending_resize: Mutex::new(None),
-        capture_requested: AtomicBool::new(false),
+        resolution_scale: scale_factor,
+        capture_requested: Mutex::new(0),
         capture_result: Mutex::new(None),
+        capture_cv: Condvar::new(),
+        capture_serial: Mutex::new(()),
+        capture_seq: AtomicU64::new(0),
         text_queue: Mutex::new(std::collections::VecDeque::new()),
         gamepad: Mutex::new([nexarch_input::Gamepad::default(); 4]),
         started: Instant::now(),
@@ -488,10 +568,23 @@ fn render_loop(
             applied_budget = budget;
         }
         if let Some((w, h)) = lock(&shared.pending_resize).take() {
-            session.push_input(InputEvent::Resize {
-                width: w,
-                height: h,
-            });
+            // Geometry first (scaled like create), guest Resize
+            // event only on success so input size never diverges
+            // from the buffer geometry.
+            let scale = shared.resolution_scale;
+            let scaled = |value: u32| ((value as f32 * scale).round().max(1.0)) as u32;
+            let format = session.session().surface().format();
+            let applied = session
+                .session_mut()
+                .surface_mut()
+                .set_geometry(scaled(w), scaled(h), format)
+                .is_ok();
+            if applied {
+                session.push_input(InputEvent::Resize {
+                    width: w,
+                    height: h,
+                });
+            }
         }
         events.clear();
         input.drain(&mut events);
@@ -512,6 +605,16 @@ fn render_loop(
                     .set_host_gamepad(slot as u32, *pad);
             }
         }
+        // Arm capture before the frame runs: the surface copies the
+        // frame it is about to post, and `capture_rgba` below takes
+        // that copy without re-locking the window.
+        let capture_generation = shared.take_capture_request();
+        if capture_generation != 0 {
+            session
+                .session_mut()
+                .surface_mut()
+                .arm_capture_snapshot();
+        }
         match session.frame() {
             Ok(_) => {
                 let core = session.session();
@@ -524,7 +627,7 @@ fn render_loop(
             Err(_) => break,
         }
         shared.sync_logs(&session);
-        if shared.capture_requested.swap(false, Ordering::AcqRel) {
+        if capture_generation != 0 {
             if let Some((width, height, rgba)) =
                 session.session_mut().surface_mut().capture_rgba()
             {
@@ -532,23 +635,46 @@ fn render_loop(
                 packed.extend_from_slice(&width.to_le_bytes());
                 packed.extend_from_slice(&height.to_le_bytes());
                 packed.extend_from_slice(&rgba);
-                *lock(&shared.capture_result) = Some(packed);
+                shared.store_capture_result(capture_generation, packed);
             }
+            // No snapshot (frame drew nothing and nothing was ever
+            // posted): the waiter times out and returns an empty array.
         }
-        {
+        // Take the queue under a short lock, then apply it unlocked:
+        // `push_input` must not run under `text_queue`, or the UI
+        // thread's `nativeTextInput` blocks behind guest input work
+        // (and any future lock inside `push_input` could invert order).
+        // Input arriving during the loop waits for the next frame.
+        let pending_text = {
             let mut queue = lock(&shared.text_queue);
-            while let Some(text) = queue.pop_front() {
-                for ch in text.chars() {
-                    if let Some(vk) = char_to_vk(ch) {
+            std::mem::take(&mut *queue)
+        };
+        for text in pending_text {
+            for ch in text.chars() {
+                // Lowercase letters arrive as Shift+VK so guest
+                // TranslateMessage produces lowercase WM_CHAR.
+                if ('a'..='z').contains(&ch) {
+                    let vk = ch as u16 - 'a' as u16 + 0x41;
+                    for (code, pressed) in [
+                        (0xA0u16, true),
+                        (vk, true),
+                        (vk, false),
+                        (0xA0u16, false),
+                    ] {
                         session.push_input(InputEvent::Key {
-                            code: u32::from(vk),
-                            pressed: true,
-                        });
-                        session.push_input(InputEvent::Key {
-                            code: u32::from(vk),
-                            pressed: false,
+                            code: u32::from(code),
+                            pressed,
                         });
                     }
+                } else if let Some(vk) = char_to_vk(ch) {
+                    session.push_input(InputEvent::Key {
+                        code: u32::from(vk),
+                        pressed: true,
+                    });
+                    session.push_input(InputEvent::Key {
+                        code: u32::from(vk),
+                        pressed: false,
+                    });
                 }
             }
         }
@@ -630,6 +756,7 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeDestroy(
 }
 
 fn destroy() {
+    let started = Instant::now();
     ALIVE.store(false, Ordering::Release);
     let slot = lock(&SESSION).take();
     if let Some(slot) = slot {
@@ -639,6 +766,7 @@ fn destroy() {
         // is no longer touched when this call returns.
         let _ = slot.join.join();
     }
+    DESTROY_MS.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
 }
 
 /// `nativeResize(width, height, refreshHz)` — applied on the render
@@ -664,6 +792,16 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeResize(
 /// briefly for `[width][height]LE + RGBA8888` pixels. Returns an
 /// empty array when no frame arrives in time. Downscaling to the
 /// requested bounds is the caller's job (CoverStore).
+///
+/// Concurrency: callers are serialized on `capture_serial` and each
+/// request carries a fresh generation, so two captures cannot
+/// interleave on the single result slot and a result served late for a
+/// timed-out caller is discarded instead of being handed to the next
+/// caller as fresh. The wait is a condvar with a 500 ms deadline (the
+/// one Kotlin call site is a cover action on `Dispatchers.IO`), not a
+/// sleep-poll. `SESSION` is not held while waiting, so `nativeDestroy`
+/// can shut the render thread down meanwhile; the waiter then simply
+/// times out with an empty array.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeCaptureFrame(
     mut env: JNIEnv<'_>,
@@ -673,16 +811,52 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeCaptureFrame(
 ) -> jbyteArray {
     contain(None, || {
         let shared = lock(&SESSION).as_ref().map(|slot| Arc::clone(&slot.shared))?;
-        shared.capture_requested.store(true, Ordering::Release);
-        let mut packed: Option<Vec<u8>> = None;
-        for _ in 0..50 {
-            if let Some(bytes) = lock(&shared.capture_result).take() {
-                packed = Some(bytes);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        let _serial = lock(&shared.capture_serial);
+        let mut generation = shared
+            .capture_seq
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        while generation == 0 {
+            generation = shared
+                .capture_seq
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
         }
-        let bytes = packed.unwrap_or_default();
+        {
+            // Discard any late serve from a predecessor before our
+            // generation becomes visible, so it cannot be mistaken
+            // for ours.
+            *lock(&shared.capture_result) = None;
+            *lock(&shared.capture_requested) = generation;
+        }
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let bytes = {
+            let mut result = lock(&shared.capture_result);
+            loop {
+                match result.take() {
+                    Some((served, packed)) if served == generation => break packed,
+                    Some(_) => {} // late serve for a dead generation: discard
+                    None => {}
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    break Vec::new();
+                }
+                let (guard, _) = shared
+                    .capture_cv
+                    .wait_timeout(result, deadline - now)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                result = guard;
+            }
+        };
+        {
+            // Retire our request if the render thread never took it, so
+            // it does not serve an orphan capture after we have gone.
+            let mut requested = lock(&shared.capture_requested);
+            if *requested == generation {
+                *requested = 0;
+            }
+        }
         let array = env.new_byte_array(bytes.len() as i32).ok()?;
         if !bytes.is_empty() {
             // SAFETY: jbyte is i8; the byte buffer is `len` bytes of
@@ -711,7 +885,28 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeTextInput(
             return;
         }
         if let Some(slot) = lock(&SESSION).as_ref() {
-            lock(&slot.shared.text_queue).push_back(java_text);
+            let mut queue = lock(&slot.shared.text_queue);
+            // Bound the queue (see `MAX_TEXT_QUEUE_*`): drop/truncate
+            // the newest input instead of growing without limit while
+            // the render loop is paused or gone.
+            let queued_bytes: usize = queue.iter().map(|s| s.len()).sum();
+            if queue.len() >= MAX_TEXT_QUEUE_MESSAGES
+                || queued_bytes >= MAX_TEXT_QUEUE_BYTES
+            {
+                return;
+            }
+            let room = MAX_TEXT_QUEUE_BYTES - queued_bytes;
+            let mut text = java_text;
+            if text.len() > room {
+                let mut cut = room;
+                while cut > 0 && !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                text.truncate(cut);
+            }
+            if !text.is_empty() {
+                queue.push_back(text);
+            }
         }
     });
 }
@@ -856,7 +1051,58 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeSetStepBudget(
     });
 }
 
-/// `[steps, apiCalls, framesPresented, presented(0/1), sessionMs]`
+/// `nativeSetEnv(key, value)` — queue an env override for the
+/// next session create (merged over params env).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeSetEnv(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    key: JString<'_>,
+    value: JString<'_>,
+) {
+    contain((), || {
+        let name: String = env.get_string(&key).map(String::from).unwrap_or_default();
+        let val: String = env.get_string(&value).map(String::from).unwrap_or_default();
+        if name.is_empty() {
+            return;
+        }
+        let mut pending = lock(&PENDING_ENV);
+        if let Some(existing) = pending.iter_mut().find(|(k, _)| *k == name) {
+            existing.1 = val;
+        } else {
+            pending.push((name, val));
+        }
+    });
+}
+
+/// `nativeClearEnv()` — drop all queued env overrides.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeClearEnv(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    contain((), || {
+        lock(&PENDING_ENV).clear();
+    });
+}
+
+/// Bridge/engine version string for diagnostics device.txt.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeEngineVersion(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jni::sys::jstring {
+    contain(std::ptr::null_mut(), || {
+        env.new_string(format!(
+            "nexarch-bridge {}",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+    })
+}
+
+/// `[steps, apiCalls, framesPresented, presented(0/1), sessionMs, destroyMs]`
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeTelemetry(
     mut env: JNIEnv<'_>,
@@ -873,10 +1119,11 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeTelemetry(
                     telemetry.frames.min(i64::from(i32::MAX) as u64) as i32,
                     i32::from(telemetry.frames > 0),
                     slot.shared.started.elapsed().as_millis().min(i64::from(i32::MAX) as u128) as i32,
+                    DESTROY_MS.load(Ordering::Relaxed).min(i64::from(i32::MAX) as u64) as i32,
                 ]
             })
             .unwrap_or_default();
-        let array = env.new_int_array(5).ok()?;
+        let array = env.new_int_array(6).ok()?;
         let _ = env.set_int_array_region(&array, 0, &values);
         Some(array.into_raw())
     })
@@ -893,23 +1140,29 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeSetAudioEnabled(
     AUDIO_ENABLED.store(enabled != 0, Ordering::Release);
 }
 
-/// `[bridgeUnderruns(0), sampleRate, channels]` for the audio consumer.
+/// `[underruns, framesRead, framesDropped]` bridge counters (§11.2).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeAudioStats(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jni::sys::jintArray {
     contain(None, || {
-        let (rate, channels) = lock(&SESSION)
+        let (underruns, frames_read, dropped) = lock(&SESSION)
             .as_ref()
-            .map_or((0, 0), |slot| {
-                // The host mixer is stereo by construction
-                // (`WaveOut::new` opens 2 channels); RingSink does not
-                // expose the count, so report the mixer default.
-                (slot.audio.sample_rate() as i32, 2)
+            .map_or((0i64, 0i64, 0i64), |slot| {
+                (
+                    slot.shared.audio_underruns.load(Ordering::Relaxed) as i64,
+                    slot.shared.audio_frames_read.load(Ordering::Relaxed) as i64,
+                    slot.audio.overruns() as i64,
+                )
             });
+        let clamp = |value: i64| value.min(i64::from(i32::MAX)) as i32;
         let array = env.new_int_array(3).ok()?;
-        let _ = env.set_int_array_region(&array, 0, &[0, rate, channels]);
+        let _ = env.set_int_array_region(
+            &array,
+            0,
+            &[clamp(underruns), clamp(frames_read), clamp(dropped)],
+        );
         Some(array.into_raw())
     })
     .unwrap_or(std::ptr::null_mut())
@@ -961,9 +1214,16 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeReadAudio(
         }
         let mut pcm = vec![0i16; length];
         let mut sink = slot.audio.clone();
+        let queued = sink.available();
         let copied = crate::read_audio(&mut sink, &mut pcm);
-        if copied > 0 {
-            let _ = env.set_short_array_region(&samples, 0, &pcm[..copied]);
+        if copied < queued {
+            // The ring emptied mid-drain: consumer starvation.
+            slot.shared.audio_underruns.fetch_add(1, Ordering::Relaxed);
+        }
+        if copied > 0 && env.set_short_array_region(&samples, 0, &pcm[..copied]).is_ok() {
+            slot.shared
+                .audio_frames_read
+                .fetch_add((copied / 2) as u64, Ordering::Relaxed);
         }
         jint::try_from(copied).unwrap_or(jint::MAX)
     })

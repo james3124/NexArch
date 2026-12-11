@@ -47,19 +47,49 @@ class GameDetailsViewModel(private val repo: LibraryRepository) : ViewModel() {
     /** Guarded delete-files removal (plan §10.4): only the registered
      *  folder, only when it still contains the registered exe and
      *  does not contain another library game's folder. */
+    private val _deleteBlocked = MutableStateFlow<String?>(null)
+    val deleteBlocked: kotlinx.coroutines.flow.StateFlow<String?> = _deleteBlocked
+
+    fun clearDeleteBlocked() {
+        _deleteBlocked.value = null
+    }
+
     fun deleteGameFiles(onDone: () -> Unit) {
         val current = _game.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val folder = File(current.folderPath)
+            val folder = File(current.folderPath).canonicalFile
             val exe = File(folder, current.exeRelPath)
             val others = repo.gameFolders()
-                .filter { it.absolutePath != current.folderPath }
-            val containsOther = others.any {
-                it.absolutePath.startsWith(folder.absolutePath + File.separator)
+                .map { it.canonicalFile }
+                .filter { it.absolutePath != folder.absolutePath }
+            val storageRoot = folder.absolutePath == "/" ||
+                folder.absolutePath == "/storage" ||
+                folder.absolutePath == "/storage/emulated" ||
+                folder.absolutePath == "/storage/emulated/0" ||
+                (folder.absolutePath.startsWith("/storage/") &&
+                    folder.absolutePath.count { it == '/' } <= 2)
+            val overlapsOther = others.any { other ->
+                other.absolutePath == folder.absolutePath ||
+                    other.absolutePath.startsWith(folder.absolutePath + File.separator) ||
+                    folder.absolutePath.startsWith(other.absolutePath + File.separator)
             }
-            val safe = folder.isDirectory && exe.isFile && !containsOther &&
-                folder.absolutePath.length > 1
-            if (safe) folder.deleteRecursively()
+            val blockedReason = when {
+                storageRoot ->
+                    "That folder looks like a storage root — files were left untouched."
+                overlapsOther ->
+                    "This folder overlaps another library game — files were left untouched."
+                !exe.isFile ->
+                    "Executable not found there anymore — files were left untouched."
+                current.exeSha256.isNotEmpty() &&
+                    dev.nexarch.util.Hashing.sha256(exe) != current.exeSha256 ->
+                    "Executable changed since import — files were left untouched."
+                else -> null
+            }
+            if (blockedReason != null) {
+                _deleteBlocked.value = blockedReason
+                return@launch
+            }
+            folder.deleteRecursively()
             repo.remove(current.id)
             withContext(Dispatchers.Main) { onDone() }
         }

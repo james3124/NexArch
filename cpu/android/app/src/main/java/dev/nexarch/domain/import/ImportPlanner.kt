@@ -1,5 +1,6 @@
 package dev.nexarch.domain.import
 
+import dev.nexarch.domain.model.EngineKind
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -7,21 +8,23 @@ import java.util.zip.ZipFile
  * Turns a source (folder or zip archive) into an [ImportPlan]
  * (plan §8.2). Pure JVM logic over [java.io.File]; the wizard and
  * the extraction service both consume plans, never raw scans.
+ * Walks are bounded (depth and entry caps, §8.2); hitting a cap
+ * stops the walk and flags the plan [ImportPlan.approximate].
  */
 object ImportPlanner {
 
     private const val MAX_WALK_ENTRIES = 50_000
+    private const val MAX_DEPTH = 12
     private const val MAX_EXE_DEPTH = 3
     private const val MAX_INSPECTED = 32
 
     fun planFolder(folder: File): ImportPlan {
-        val problems = mutableListOf<ImportProblem>()
         if (!folder.isDirectory) {
             return ImportPlan(
                 sourceFolder = folder,
                 candidates = emptyList(),
                 suggestedExeRel = null,
-                engineKind = dev.nexarch.domain.model.EngineKind.UNKNOWN,
+                engineKind = EngineKind.UNKNOWN,
                 engineConfidence = 0f,
                 totalBytes = 0,
                 fileCount = 0,
@@ -32,39 +35,66 @@ object ImportPlanner {
 
         var totalBytes = 0L
         var fileCount = 0
+        var approximate = false
         val exeFiles = mutableListOf<File>()
-        folder.walkTopDown().forEach { file ->
-            if (fileCount + exeFiles.size > MAX_WALK_ENTRIES) return@forEach
-            if (file.isFile) {
-                totalBytes += file.length()
-                fileCount++
-                val depth = relativeDepth(folder, file)
-                if (depth <= MAX_EXE_DEPTH &&
-                    file.name.endsWith(".exe", ignoreCase = true)
-                ) {
-                    exeFiles += file
+        val stack = ArrayDeque<Pair<File, Int>>()
+        stack.addLast(folder to 0)
+        var stop = false
+        while (stack.isNotEmpty() && !stop) {
+            val (dir, depth) = stack.removeFirst()
+            val children = dir.listFiles()
+                ?.sortedBy { it.name.lowercase() }
+                ?: continue
+            for (child in children) {
+                if (fileCount >= MAX_WALK_ENTRIES) {
+                    approximate = true
+                    stop = true
+                    break
+                }
+                if (child.isDirectory) {
+                    if (depth < MAX_DEPTH) {
+                        stack.addLast(child to depth + 1)
+                    } else {
+                        approximate = true
+                    }
+                } else if (child.isFile) {
+                    totalBytes += child.length()
+                    fileCount++
+                    if (child.name.endsWith(".exe", ignoreCase = true) &&
+                        depth + 1 <= MAX_EXE_DEPTH
+                    ) {
+                        exeFiles += child
+                    }
                 }
             }
         }
+        if (stack.isNotEmpty()) approximate = true
 
-        val ranked = rankExecutables(folder, exeFiles)
-        val candidates = ranked.take(MAX_INSPECTED).map { file ->
+        val inspected = exeFiles.mapIndexed { index, file ->
             ImportCandidate(
                 file = file,
                 relPath = relativePath(folder, file),
-                pe = PeInspector.inspect(file),
+                pe = if (index < MAX_INSPECTED) PeInspector.inspect(file) else null,
             )
-        } + ranked.drop(MAX_INSPECTED).map { file ->
-            ImportCandidate(file, relativePath(folder, file), pe = null)
         }
-
+        val candidates = rankCandidates(folder, inspected)
         val suggested = candidates.firstOrNull()
+
+        val problems = mutableListOf<ImportProblem>()
         if (suggested == null) {
             problems += ImportProblem.NoExecutable
         } else if (candidates.size > 1) {
             // Wizard pre-selects the top-ranked exe but lets the user
             // override (§7.3 step 2).
             problems += ImportProblem.MultipleExecutables(candidates.map { it.relPath })
+        }
+
+        val warnings = mutableListOf<String>()
+        if (suggested?.pe?.machine == PeMachine.UNKNOWN) {
+            warnings += "Executable architecture not recognized — it may not run."
+        }
+        if (approximate) {
+            warnings += "Very large folder: totals are approximate."
         }
 
         val detection = EngineDetector.detect(folder)
@@ -82,6 +112,8 @@ object ImportPlanner {
             fileCount = fileCount,
             suggestedTitle = title,
             problems = problems,
+            approximate = approximate,
+            warnings = warnings,
         )
     }
 
@@ -111,7 +143,7 @@ object ImportPlanner {
             sourceFolder = dest,
             candidates = emptyList(),
             suggestedExeRel = null,
-            engineKind = dev.nexarch.domain.model.EngineKind.UNKNOWN,
+            engineKind = EngineKind.UNKNOWN,
             engineConfidence = 0f,
             totalBytes = totalBytes,
             fileCount = entries,
@@ -121,21 +153,40 @@ object ImportPlanner {
         )
     }
 
-    /** Root-level first, helper/installer names last (plan §8.3). */
-    private fun rankExecutables(folder: File, exes: List<File>): List<File> {
+    /**
+     * Ranking (plan §8.3): root-level first, redist/DirectX and
+     * helper/installer names last, folder-name/product matches
+     * promoted, then alphabetical.
+     */
+    private fun rankCandidates(folder: File, candidates: List<ImportCandidate>): List<ImportCandidate> {
         val helpers = setOf("unins", "setup", "install", "vcredist", "dxsetup", "uninstall")
-        return exes.sortedWith(
-            compareBy<File> { relativeDepth(folder, it) }
-                .thenBy { file ->
-                    val stem = file.nameWithoutExtension.lowercase()
+        val folderStem = folder.name.lowercase()
+        return candidates.sortedWith(
+            compareBy<ImportCandidate> { relativeDepth(it.relPath) }
+                .thenBy { candidate ->
+                    val rel = candidate.relPath.lowercase()
+                    if (rel.startsWith("redist/") || "/redist/" in rel ||
+                        rel.startsWith("directx/") || "/directx/" in rel
+                    ) {
+                        1
+                    } else {
+                        0
+                    }
+                }
+                .thenBy { candidate ->
+                    val stem = candidate.file.nameWithoutExtension.lowercase()
                     if (helpers.any { stem.startsWith(it) }) 1 else 0
                 }
-                .thenBy { it.name.lowercase() },
+                .thenBy { candidate ->
+                    val stem = candidate.file.nameWithoutExtension.lowercase()
+                    val product = candidate.pe?.productName?.lowercase().orEmpty()
+                    if (stem == folderStem || (product.isNotEmpty() && folderStem in product)) 0 else 1
+                }
+                .thenBy { it.file.name.lowercase() },
         )
     }
 
-    private fun relativeDepth(root: File, file: File): Int =
-        relativePath(root, file).count { it == '/' } + 1
+    private fun relativeDepth(relPath: String): Int = relPath.count { it == '/' } + 1
 
     private fun relativePath(root: File, file: File): String =
         file.relativeTo(root).path.replace(File.separatorChar, '/')

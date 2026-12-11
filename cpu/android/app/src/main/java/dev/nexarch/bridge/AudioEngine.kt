@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 class AudioEngine(
     private val scope: CoroutineScope,
     private val audioManager: AudioManager,
+    private val bufferMultiplier: Int = 2,
 ) {
 
     @Volatile
@@ -30,6 +31,10 @@ class AudioEngine(
 
     private var track: AudioTrack? = null
     private var job: Job? = null
+    private var focusRequest: android.media.AudioFocusRequest? = null
+
+    @Volatile
+    private var enabledState: Boolean = true
 
     fun start() {
         if (job != null) return
@@ -53,7 +58,7 @@ class AudioEngine(
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build(),
             )
-            .setBufferSizeInBytes(minBuffer.coerceAtLeast(4_096) * 2)
+            .setBufferSizeInBytes(minBuffer.coerceAtLeast(4096) * bufferMultiplier)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track = created
@@ -63,6 +68,7 @@ class AudioEngine(
     }
 
     fun setEnabled(enabled: Boolean) {
+        enabledState = enabled
         NexBridge.nativeSetAudioEnabled(enabled)
         if (enabled) {
             track?.play()
@@ -70,6 +76,16 @@ class AudioEngine(
             track?.pause()
             track?.flush()
         }
+    }
+
+    /** Pause playback without tearing down (activity backgrounded). */
+    fun pauseTrack() {
+        track?.pause()
+    }
+
+    /** Resume playback after [pauseTrack] when still enabled. */
+    fun resumeTrack() {
+        if (enabledState) track?.play()
     }
 
     fun stop() {
@@ -101,14 +117,22 @@ class AudioEngine(
     }
 
     private fun requestFocus() {
-        audioManager.requestAudioFocus(
-            null,
-            AudioManager.STREAM_MUSIC,
+        val request = android.media.AudioFocusRequest.Builder(
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
         )
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            .build()
+        focusRequest = request
+        audioManager.requestAudioFocus(request)
     }
 
     private fun abandonFocus() {
-        audioManager.abandonAudioFocus(null)
+        focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        focusRequest = null
     }
 }

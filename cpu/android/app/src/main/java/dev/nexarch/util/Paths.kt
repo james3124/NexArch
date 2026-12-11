@@ -2,6 +2,7 @@ package dev.nexarch.util
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -41,6 +42,18 @@ object Paths {
             .getOrNull()
             ?.let(::fileForDocumentId)
 
+    /** Persist a SAF tree grant so the folder stays reachable
+     *  across media changes (plan §14.3). */
+    fun persistTreeUri(context: Context, uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+    }
+
     /** Document ids look like `primary:Download/games` or
      *  `<sd-uuid>:games`. */
     private fun fileForDocumentId(documentId: String): File? {
@@ -53,7 +66,8 @@ object Paths {
         } else {
             File("/storage/$volumeId")
         }
-        return if (relative.isEmpty()) base else File(base, relative)
+        val raw = if (relative.isEmpty()) base else File(base, relative)
+        return runCatching { raw.canonicalFile }.getOrDefault(raw)
     }
 
     /** Where the browser starts: Downloads when present, else the

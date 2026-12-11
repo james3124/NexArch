@@ -39,4 +39,8 @@ data class ImportPlan(
     val suggestedTitle: String,
     val problems: List<ImportProblem>,
     val archiveFile: File? = null,
+    /** True when walk caps kicked in and totals are partial (§8.2). */
+    val approximate: Boolean = false,
+    /** Non-fatal planner warnings shown in the wizard (§7.3). */
+    val warnings: List<String> = emptyList(),
 )

@@ -44,16 +44,30 @@ class DiagnosticsStore(
         return File(dir, "session-$startedAt.log")
     }
 
+    /** Copy a session log to `last-session.log` for quick access (§16.2). */
+    fun markLastSession(folder: File, startedAt: Long) {
+        runCatching {
+            val source = sessionLogFile(folder, startedAt)
+            if (source.isFile) {
+                source.copyTo(File(source.parentFile, "last-session.log"), overwrite = true)
+            }
+        }
+    }
+
     /** Delete session logs older than [keepDays] in each game
      *  folder (newest log per folder is always kept). */
-    fun pruneOldLogs(gameFolders: List<File>, keepDays: Int) {
+    fun pruneOldLogs(
+        gameFolders: List<File>,
+        keepDays: Int,
+        protectedNames: Set<String> = emptySet(),
+    ) {
         val cutoff = System.currentTimeMillis() - keepDays.toLong() * 86_400_000L
         for (folder in gameFolders) {
             val logsDir = File(File(folder, GameProfileStore.SIDECAR_DIR), "logs")
             val logs = logsDir.listFiles()?.filter { it.isFile && it.name.endsWith(".log") }
                 ?.sortedByDescending { it.lastModified() } ?: continue
             logs.drop(1).forEach { log ->
-                if (log.lastModified() < cutoff) log.delete()
+                if (log.name !in protectedNames && log.lastModified() < cutoff) log.delete()
             }
         }
     }
@@ -85,12 +99,23 @@ class DiagnosticsStore(
             candidates += tombstoneDir().listFiles()?.filter { it.isFile } ?: emptyList()
             candidates.sortedByDescending { it.lastModified() }.forEach { file ->
                 if (logBytes >= MAX_LOG_BYTES) return@forEach
-                val bytes = file.readBytes()
-                if (logBytes + bytes.size > MAX_LOG_BYTES && logBytes > 0) return@forEach
                 zip.putNextEntry(ZipEntry("logs/${file.name}"))
-                zip.write(bytes)
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    var remaining = MAX_LOG_BYTES - logBytes
+                    while (remaining > 0) {
+                        val read = input.read(
+                            buffer,
+                            0,
+                            minOf(buffer.size.toLong(), remaining).toInt(),
+                        )
+                        if (read <= 0) break
+                        zip.write(buffer, 0, read)
+                        remaining -= read
+                        logBytes += read
+                    }
+                }
                 zip.closeEntry()
-                logBytes += bytes.size
             }
 
             zip.putNextEntry(ZipEntry("device.txt"))
@@ -121,6 +146,12 @@ class DiagnosticsStore(
                 device: ${Build.MANUFACTURER} ${Build.MODEL}
                 android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})
                 abi: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}
+                storage volumes: ${runCatching {
+                File("/storage").listFiles()?.joinToString(", ") { it.name }
+            }.getOrNull() ?: "unknown"}
+                engine: ${runCatching {
+                dev.nexarch.bridge.NexBridge.nativeEngineVersion()
+            }.getOrDefault("unavailable")}
                 """.trimIndent() + "\n"
         }
 

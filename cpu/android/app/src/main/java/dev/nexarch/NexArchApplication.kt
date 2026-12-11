@@ -1,13 +1,6 @@
 package dev.nexarch
 
 import android.app.Application
-import dev.nexarch.data.db.NexDatabase
-import dev.nexarch.data.files.CoverStore
-import dev.nexarch.data.files.DiagnosticsStore
-import dev.nexarch.data.files.GameProfileStore
-import dev.nexarch.data.library.LibraryRepositoryImpl
-import dev.nexarch.data.settings.SettingsRepository
-import dev.nexarch.domain.library.LibraryRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,38 +8,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
-
-/**
- * Manual dependency graph (plan §3.6). Built once in
- * [NexArchApplication]; screens pull repositories from here.
- */
-class AppContainer(context: Application) {
-    val database: NexDatabase = NexDatabase.get(context)
-    val profileStore = GameProfileStore()
-    val coverStore = CoverStore()
-    val diagnosticsStore = DiagnosticsStore(context)
-    val libraryRepository: LibraryRepository =
-        LibraryRepositoryImpl(database.gameDao(), database.playSessionDao(), profileStore, coverStore)
-    val settings: SettingsRepository = SettingsRepository(context)
-
-    /** Game id a notification/completion wants opened; consumed by
-     *  the NavHost (plan §17.2). */
-    val pendingOpenGame = MutableStateFlow<String?>(null)
-
-    /** Deep-link / VIEW-intent URI awaiting routing (§9.1, A.4). */
-    val pendingDeepLink = MutableStateFlow<String?>(null)
-
-    /** File URI handed in by a VIEW intent, for the wizard (§9.1). */
-    val pendingImportUri = MutableStateFlow<android.net.Uri?>(null)
-
-    /** Folder picked in the browser's "Add to library" action; the
-     *  import wizard consumes and clears it (§9.2). */
-    val pendingImportFolder = MutableStateFlow<String?>(null)
-
-    /** True when the previous run died uncleanly (§16.5); the
-     *  NavHost shows a one-time recovery dialog and clears it. */
-    val previousRunCrashed = MutableStateFlow(false)
-}
 
 /**
  * Shell application class; owns the [AppContainer] singleton.
@@ -63,7 +24,9 @@ class NexArchApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        dev.nexarch.util.ShellLog.init(filesDir)
         installCrashTombstone()
+        dev.nexarch.util.ShellLog.log("startup", "process started")
 
         val marker = File(filesDir, "dirty_shutdown")
         if (marker.exists()) {
@@ -93,12 +56,24 @@ class NexArchApplication : Application() {
             runCatching {
                 val keepDays = container.settings.current().logKeepDays
                 val folders = container.libraryRepository.gameFolders()
-                container.diagnosticsStore.pruneOldLogs(folders, keepDays)
+                // Failed sessions newer than 7 days keep their logs
+                // regardless of the general retention window (§16.2).
+                val protectedNames = container.libraryRepository.recentSessions(200)
+                    .filter {
+                        it.failureCode != null &&
+                            it.startedAt > System.currentTimeMillis() - 7L * 86_400_000L
+                    }
+                    .map { "session-${it.startedAt}.log" }
+                    .toSet()
+                container.diagnosticsStore.pruneOldLogs(folders, keepDays, protectedNames)
             }
-            // Surviving the first seconds marks this run clean; a
-            // death before that (or without cleanup) re-arms the flag.
-            delay(CLEAN_MARKER_DELAY_MS)
-            runCatching { marker.delete() }
+            // Heartbeat (§16.5): re-arm every 30 s while the process
+            // lives; cleared on clean session end via
+            // clearCrashMarker(). A death without cleanup re-arms.
+            while (true) {
+                delay(CLEAN_MARKER_DELAY_MS)
+                runCatching { marker.writeText("running") }
+            }
         }
     }
 
@@ -112,6 +87,8 @@ class NexArchApplication : Application() {
                     buildString {
                         append("thread: ").append(thread.name).append('\n')
                         append(throwable.stackTraceToString())
+                        append("\n--- shell log (tail) ---\n")
+                        append(dev.nexarch.util.ShellLog.tailLines(50))
                     },
                 )
             }
@@ -123,7 +100,12 @@ class NexArchApplication : Application() {
         }
     }
 
+    /** Clears the crash marker after a clean session end (§16.5). */
+    fun clearCrashMarker() {
+        runCatching { File(filesDir, "dirty_shutdown").delete() }
+    }
+
     private companion object {
-        const val CLEAN_MARKER_DELAY_MS = 10_000L
+        const val CLEAN_MARKER_DELAY_MS = 30_000L
     }
 }

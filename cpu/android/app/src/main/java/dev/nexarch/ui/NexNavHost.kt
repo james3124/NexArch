@@ -83,8 +83,14 @@ fun NexNavHost() {
                         )
                     link.startsWith("nexarch://import") ->
                         navController.navigate("import")
-                    link.startsWith("nexarch://diagnostics") ->
-                        navController.navigate("diagnostics")
+                    link.startsWith("nexarch://diagnostics") -> {
+                        val suffix = link.removePrefix("nexarch://diagnostics").trim('/')
+                        if (suffix.isNotEmpty()) {
+                            navController.navigate("diagnostics?gameId=$suffix")
+                        } else {
+                            navController.navigate("diagnostics")
+                        }
+                    }
                     else -> {
                         container.pendingImportUri.value = android.net.Uri.parse(link)
                         navController.navigate("import")
@@ -136,9 +142,46 @@ fun NexNavHost() {
         return
     }
 
-    NavHost(navController = navController, startDestination = "library") {
+    NavHost(
+        navController = navController,
+        startDestination = "library",
+        enterTransition = {
+            androidx.compose.animation.fadeIn(
+                animationSpec = androidx.compose.animation.core.tween(220),
+            ) + androidx.compose.animation.slideInHorizontally(
+                animationSpec = androidx.compose.animation.core.tween(220),
+            ) { it }
+        },
+        exitTransition = {
+            androidx.compose.animation.fadeOut(
+                animationSpec = androidx.compose.animation.core.tween(220),
+            )
+        },
+        popEnterTransition = {
+            androidx.compose.animation.fadeIn(
+                animationSpec = androidx.compose.animation.core.tween(220),
+            )
+        },
+        popExitTransition = {
+            androidx.compose.animation.fadeOut(
+                animationSpec = androidx.compose.animation.core.tween(220),
+            ) + androidx.compose.animation.slideOutHorizontally(
+                animationSpec = androidx.compose.animation.core.tween(220),
+            ) { -it }
+        },
+    ) {
         composable("library") {
-            LibraryScreen(navController, container.libraryRepository, container.coverStore)
+            val checkOnLaunch by androidx.compose.runtime.produceState(
+                initialValue = true,
+            ) {
+                value = container.settings.current().checkLibraryOnLaunch
+            }
+            LibraryScreen(
+                navController,
+                container.libraryRepository,
+                container.coverStore,
+                checkOnLaunch = checkOnLaunch,
+            )
         }
         composable("details/{gameId}") { entry ->
             GameDetailsScreen(
@@ -171,7 +214,7 @@ fun NexNavHost() {
             )
         }
         composable("settings") {
-            SettingsScreen(container.settings) { navController.popBackStack() }
+            SettingsScreen(container.settings, navController) { navController.popBackStack() }
         }
         composable("profile/{target}") { entry ->
             ProfileEditorScreen(
@@ -213,6 +256,8 @@ fun NexNavHost() {
                     val key = when (action) {
                         "relink" -> "relink_folder"
                         "relocate" -> "relocate_dest"
+                        "libraryroot" -> "library_root"
+                        "dest" -> "dest_folder"
                         else -> "picked_folder"
                     }
                     navController.previousBackStackEntry?.savedStateHandle

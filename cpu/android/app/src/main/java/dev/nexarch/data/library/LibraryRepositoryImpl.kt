@@ -12,7 +12,11 @@ import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.Game
 import dev.nexarch.domain.model.GameState
 import dev.nexarch.domain.model.PlaySession
+import dev.nexarch.data.settings.Settings
+import dev.nexarch.data.settings.SettingsRepository
+import dev.nexarch.domain.model.EngineKind
 import dev.nexarch.domain.session.GameProfile
+import dev.nexarch.domain.session.ProfilePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -33,6 +37,7 @@ class LibraryRepositoryImpl(
     private val sessionsDao: PlaySessionDao,
     private val profileStore: GameProfileStore = GameProfileStore(),
     private val coverStore: CoverStore = CoverStore(),
+    private val settingsRepo: SettingsRepository? = null,
 ) : LibraryRepository {
 
     override fun observeGames(sort: GameSort): Flow<List<Game>> =
@@ -99,7 +104,7 @@ class LibraryRepositoryImpl(
             createdAt = System.currentTimeMillis(),
         )
         dao.upsert(game.toEntity())
-        writeSidecarProfile(folder, presetName)
+        writeSidecarProfile(folder, presetName, engineKind)
         runCatching { coverStore.ensureCoverFromIcon(folder, exeRelPath) }
         game
     }
@@ -112,7 +117,17 @@ class LibraryRepositoryImpl(
 
     override suspend fun recordSessionEnd(session: PlaySession) {
         sessionsDao.upsert(session.toEntity())
-        session.gameId?.let { sessionsDao.pruneForGame(it) }
+        session.gameId?.let { gameId ->
+            sessionsDao.pruneForGame(gameId)
+            dao.byId(gameId)?.let { entity ->
+                dao.upsert(
+                    entity.copy(
+                        lastPlayedAt = session.endedAt ?: session.startedAt,
+                        playCount = entity.playCount + 1,
+                    ),
+                )
+            }
+        }
     }
 
     override suspend fun sessionsForGame(gameId: String): List<PlaySession> =
@@ -249,26 +264,24 @@ class LibraryRepositoryImpl(
         return total
     }
 
-    private fun writeSidecarProfile(folder: File, presetName: String = "Medium") {
+    private suspend fun writeSidecarProfile(
+        folder: File,
+        presetName: String = "Medium",
+        engine: EngineKind = EngineKind.UNKNOWN,
+    ) {
         runCatching {
-            val sidecar = File(folder, ".nexarch")
-            sidecar.mkdirs()
-            val profile = File(sidecar, "profile.json")
-            if (!profile.exists()) {
-                val steps = dev.nexarch.domain.session.ProfilePreset.entries
-                    .firstOrNull { it.label.equals(presetName, ignoreCase = true) }
-                    ?.stepsPerFrame ?: 60_000
-                val json = JSONObject()
-                    .put("schema", 1)
-                    .put("preset", presetName)
-                    .put("step_budget", steps)
-                    .put("resolution_scale", 1.0)
-                    .put("input_mode", "Direct")
-                    .put("audio_enabled", true)
-                val tmp = File(sidecar, "profile.json.tmp")
-                tmp.writeText(json.toString(2))
-                tmp.renameTo(profile)
-            }
+            val globals = settingsRepo?.current() ?: Settings.DEFAULT
+            val preset = ProfilePreset.entries.firstOrNull {
+                it.label.equals(presetName, ignoreCase = true)
+            } ?: globals.defaultPreset
+            val profile = GameProfile.defaultsFor(engine).copy(
+                preset = preset,
+                stepBudget = preset.stepsPerFrame,
+                resolutionScale = globals.resolutionScale,
+                inputMode = globals.inputModeDefault,
+                audioEnabled = globals.audioEnabled,
+            )
+            profileStore.write(folder, profile)
         }
     }
 }

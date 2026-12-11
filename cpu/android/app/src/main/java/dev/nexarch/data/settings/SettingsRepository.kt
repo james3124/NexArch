@@ -32,6 +32,26 @@ class SettingsRepository(context: Context) {
     val storageAccessGranted: Flow<Boolean> =
         store.data.map { it[KEY_STORAGE_GRANTED] ?: false }
 
+    /** User-picked library root folders (plan §14.6), as paths. */
+    val libraryRoots: Flow<List<String>> =
+        store.data.map { prefs ->
+            prefs[KEY_LIBRARY_ROOTS].orEmpty().sorted()
+        }
+
+    suspend fun addLibraryRoot(path: String) {
+        store.edit { prefs ->
+            val current = prefs[KEY_LIBRARY_ROOTS].orEmpty()
+            prefs[KEY_LIBRARY_ROOTS] = current + path
+        }
+    }
+
+    suspend fun removeLibraryRoot(path: String) {
+        store.edit { prefs ->
+            val current = prefs[KEY_LIBRARY_ROOTS].orEmpty()
+            prefs[KEY_LIBRARY_ROOTS] = current - path
+        }
+    }
+
     val settings: Flow<Settings> = store.data.map { prefs ->
         Settings(
             defaultPreset = prefs[KEY_DEFAULT_PRESET]?.let { name ->
@@ -60,6 +80,7 @@ class SettingsRepository(context: Context) {
                 if (parts.size == 2 && parts[0].isNotBlank()) parts[0] to parts[1] else null
             }.toMap(),
             checkLibraryOnLaunch = prefs[KEY_CHECK_LIBRARY] ?: true,
+            confirmBeforeDeleteFiles = prefs[KEY_CONFIRM_DELETE] ?: true,
             autoCoverFromFirstFrame = prefs[KEY_AUTO_COVER] ?: true,
         ).sanitized()
     }
@@ -85,6 +106,7 @@ class SettingsRepository(context: Context) {
             prefs[KEY_ENV_OVERRIDES] =
                 next.envOverrides.entries.map { "${it.key}=${it.value}" }.toSet()
             prefs[KEY_CHECK_LIBRARY] = next.checkLibraryOnLaunch
+            prefs[KEY_CONFIRM_DELETE] = next.confirmBeforeDeleteFiles
             prefs[KEY_AUTO_COVER] = next.autoCoverFromFirstFrame
         }
     }
@@ -116,5 +138,7 @@ class SettingsRepository(context: Context) {
         private val KEY_ENV_OVERRIDES = stringSetPreferencesKey("env_overrides")
         private val KEY_CHECK_LIBRARY = booleanPreferencesKey("check_library_on_launch")
         private val KEY_AUTO_COVER = booleanPreferencesKey("auto_cover_from_first_frame")
+        private val KEY_CONFIRM_DELETE = booleanPreferencesKey("confirm_before_delete_files")
+        private val KEY_LIBRARY_ROOTS = stringSetPreferencesKey("library_roots")
     }
 }

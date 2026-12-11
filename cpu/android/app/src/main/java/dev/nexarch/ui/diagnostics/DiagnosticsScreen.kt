@@ -1,5 +1,8 @@
 package dev.nexarch.ui.diagnostics
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import dev.nexarch.ui.components.BackButton
 
 import android.content.Intent
@@ -77,11 +80,30 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
     }
     val selectedGame = games.firstOrNull { it.id == selectedGameId }
 
+    val saveDocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val outDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                val name = (selectedGame?.title ?: "all-games")
+                    .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val bundle = File(outDir, "$name-diagnostics-$stamp.zip")
+                container.diagnosticsStore.exportBundle(selectedGame, sessions, bundle)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    bundle.inputStream().copyTo(out)
+                }
+            }
+        }
+    }
+
     fun exportBundle() {
         scope.launch(Dispatchers.IO) {
             val outDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val name = (selectedGame?.title ?: "all-games").replace(Regex("[^A-Za-z0-9_-]"), "_")
-            val out = File(outDir, "$name-diagnostics.zip")
+            val out = File(outDir, "$name-diagnostics-$stamp.zip")
             container.diagnosticsStore.exportBundle(selectedGame, sessions, out)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -101,6 +123,15 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                     BackButton(onClick = onBack)
                 },
                 actions = {
+                    TextButton(
+                        onClick = {
+                            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                                .format(Date())
+                            val base = (selectedGame?.title ?: "all-games")
+                                .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                            saveDocLauncher.launch("$base-diagnostics-$stamp.zip")
+                        },
+                    ) { Text("Save") }
                     TextButton(onClick = { exportBundle() }) { Text("Export") }
                     if (selectedGame != null) {
                         TextButton(onClick = { confirmClear = true }) { Text("Clear logs") }

@@ -43,6 +43,9 @@ object GamepadInput {
     private const val XI_X = 0x4000
     private const val XI_Y = 0x8000
 
+    @Volatile
+    var enabled: Boolean = true
+
     private class PadState {
         var lx = 0f
         var ly = 0f
@@ -53,6 +56,7 @@ object GamepadInput {
         var hatX = 0f
         var hatY = 0f
         var mask = 0
+        var dirty: Boolean = false
     }
 
     private val pads = mutableMapOf<Int, PadState>()
@@ -65,6 +69,7 @@ object GamepadInput {
     /** Returns true when the event was consumed as gamepad input. */
     @Synchronized
     fun onKey(event: KeyEvent): Boolean {
+        if (!enabled) return true
         if (!isGamepadSource(event.source)) return false
         val state = pads.getOrPut(event.deviceId) { PadState() }
         val down = event.action == KeyEvent.ACTION_DOWN
@@ -98,12 +103,13 @@ object GamepadInput {
                 }
             }
         }
-        send(event.deviceId, state)
+        state.dirty = true
         return true
     }
 
     @Synchronized
     fun onMotion(event: MotionEvent) {
+        if (!enabled) return
         if (!isGamepadSource(event.source)) return
         val state = pads.getOrPut(event.deviceId) { PadState() }
         state.lx = event.getAxisValue(MotionEvent.AXIS_X)
@@ -114,17 +120,43 @@ object GamepadInput {
         state.rt = event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
         state.hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         state.hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
-        send(event.deviceId, state)
+        state.dirty = true
+    }
+
+    /** Vsync-cadenced flush: sends packets only for pads whose
+     *  state changed since the last flush (plan §12.2 batching). */
+    @Synchronized
+    fun flush() {
+        pads.entries.filter { it.value.dirty }.forEach { (deviceId, state) ->
+            send(deviceId, state)
+        }
+    }
+
+    /** Zero a disconnected pad's guest state (§12.2). */
+    @Synchronized
+    fun onDeviceRemoved(deviceId: Int) {
+        val slot = slotByDevice.remove(deviceId) ?: return
+        pads.remove(deviceId)
+        NexBridge.nativeGamepad(
+            floatArrayOf(slot.toFloat(), 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+        )
     }
 
     private fun slotFor(deviceId: Int): Int {
         slotByDevice[deviceId]?.let { return it }
+        if (slotByDevice.size >= 4) {
+            // Evict the longest-lived mapping to free a slot.
+            val eldest = slotByDevice.keys.first()
+            slotByDevice.remove(eldest)
+            pads.remove(eldest)
+        }
         val slot = minOf(slotByDevice.size, 3)
         slotByDevice[deviceId] = slot
         return slot
     }
 
     private fun send(deviceId: Int, state: PadState) {
+        state.dirty = false
         var mask = state.mask
         if (state.hatX <= -0.5f) mask = mask or XI_DPAD_LEFT
         if (state.hatX >= 0.5f) mask = mask or XI_DPAD_RIGHT

@@ -35,7 +35,9 @@ object EngineDetector {
         if (hasUnityPlayer && hasDataDir) {
             return Detection(EngineKind.UNITY, 0.95f)
         }
-        if (names.any { it.startsWith("python") && it.endsWith(".dll") }) {
+        if (names.any { it.startsWith("python") && it.endsWith(".dll") } &&
+            names.any { it.endsWith(".py") }
+        ) {
             return Detection(EngineKind.RENPY, 0.6f)
         }
         return Detection(EngineKind.GENERIC_WIN32, 0.3f)

@@ -1,6 +1,7 @@
 package dev.nexarch.ui.settings
 
 import dev.nexarch.ui.components.BackButton
+import androidx.navigation.NavController
 
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nexarch.ui.viewModelFactory
@@ -29,8 +30,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -52,7 +56,12 @@ import dev.nexarch.util.Paths
 /** Global settings (plan §7.7, catalogue §15.1). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(settingsRepository: SettingsRepository, onBack: () -> Unit) {
+fun SettingsScreen(
+    settingsRepository: SettingsRepository,
+    navController: NavController,
+    onBack: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
     val viewModel: SettingsViewModel = viewModel(
         factory = viewModelFactory { SettingsViewModel(settingsRepository) },
     )
@@ -65,6 +74,7 @@ fun SettingsScreen(settingsRepository: SettingsRepository, onBack: () -> Unit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 storageGranted = Paths.hasAllFilesAccess(context)
+                scope.launch { settingsRepository.setStorageAccessGranted(storageGranted) }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -80,6 +90,21 @@ fun SettingsScreen(settingsRepository: SettingsRepository, onBack: () -> Unit) {
                 ),
             )
         }
+    }
+
+    val libraryRoots by produceState(initialValue = emptyList<String>()) {
+        settingsRepository.libraryRoots.collect { value = it }
+    }
+    LaunchedEffect(navController) {
+        navController.currentBackStackEntry?.savedStateHandle
+            ?.getStateFlow<String?>("library_root", null)
+            ?.collect { path ->
+                if (path != null) {
+                    navController.currentBackStackEntry?.savedStateHandle
+                        ?.set("library_root", null)
+                    scope.launch { settingsRepository.addLibraryRoot(path) }
+                }
+            }
     }
 
     Scaffold(
@@ -120,6 +145,22 @@ fun SettingsScreen(settingsRepository: SettingsRepository, onBack: () -> Unit) {
                     Button(onClick = { openStorageSettings() }) { Text("Grant") }
                 }
             }
+            libraryRoots.forEach { root ->
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(
+                        root,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { scope.launch { settingsRepository.removeLibraryRoot(root) } },
+                    ) { Text("Remove") }
+                }
+            }
+            TextButton(
+                onClick = { navController.navigate("browse?pick=true&action=libraryroot") },
+            ) { Text("Add library folder…") }
             TextButton(
                 onClick = { viewModel.update { it.copy(checkLibraryOnLaunch = true) } },
             ) { Text("Reset library group") }
@@ -228,6 +269,12 @@ fun SettingsScreen(settingsRepository: SettingsRepository, onBack: () -> Unit) {
                     viewModel.update { it.copy(logLevel = LogLevel.entries[index]) }
                 },
             )
+            SliderRow(
+                title = "HUD refresh",
+                valueText = "${settings.hudRefreshMs} ms",
+                value = settings.hudRefreshMs.toFloat(),
+                valueRange = 100f..1000f,
+            ) { v -> viewModel.update { it.copy(hudRefreshMs = v.toInt()) } }
             SliderRow(
                 title = "Keep logs for",
                 valueText = "${settings.logKeepDays} days",

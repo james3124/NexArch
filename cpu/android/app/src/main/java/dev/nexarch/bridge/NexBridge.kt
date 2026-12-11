@@ -77,9 +77,9 @@ object NexBridge {
     @JvmStatic
     external fun nativeSetAudioEnabled(enabled: Boolean)
 
-    /** `[underruns(bridge-side), sampleRate, channels]` */
+    /** `[underruns, framesRead, framesDropped]` (bridge counters). */
     @JvmStatic
-    external fun nativeAudioStats(): LongArray
+    external fun nativeAudioStats(): IntArray
 
     // --- tuning / telemetry ----------------------------------------------
     @JvmStatic
@@ -88,9 +88,21 @@ object NexBridge {
     @JvmStatic
     external fun nativeSetStepBudget(stepsPerFrame: Int)
 
+    /** Queue an env override for the next session create. */
+    @JvmStatic
+    external fun nativeSetEnv(key: String, value: String)
+
+    /** Drop all queued env overrides. */
+    @JvmStatic
+    external fun nativeClearEnv()
+
+    /** Bridge/engine version string for diagnostics. */
+    @JvmStatic
+    external fun nativeEngineVersion(): String
+
     /** `[steps, apiCalls, framesPresented, presented(0/1), sessionMs]` */
     @JvmStatic
-    external fun nativeTelemetry(): LongArray
+    external fun nativeTelemetry(): IntArray
 
     /** Pops up to [maxBytes] of buffered engine log text. */
     @JvmStatic

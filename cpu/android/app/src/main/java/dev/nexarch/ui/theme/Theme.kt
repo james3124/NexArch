@@ -1,7 +1,9 @@
 package dev.nexarch.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -43,6 +45,12 @@ fun NexArchTheme(
     MaterialTheme(
         colorScheme = if (darkTheme) DarkScheme else LightScheme,
         typography = ShellTypography,
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(Dimens.spacingSm),
+            small = RoundedCornerShape(Dimens.spacingMd),
+            medium = RoundedCornerShape(Dimens.cardRadius),
+            large = RoundedCornerShape(Dimens.sheetRadius),
+        ),
         content = content,
     )
 }

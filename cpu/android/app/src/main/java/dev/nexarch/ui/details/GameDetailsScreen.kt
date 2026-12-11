@@ -17,6 +17,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,8 +94,11 @@ fun GameDetailsScreen(
 
     val game by viewModel.game.collectAsState()
     var confirmRemove by remember { mutableStateOf(false) }
+    var confirmDeleteFiles by remember { mutableStateOf(false) }
 
+    val snackbarHostState = remember { SnackbarHostState() }
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(game?.title ?: "Game") },
@@ -161,6 +166,15 @@ fun GameDetailsScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
+                Button(
+                    onClick = {
+                        navController.navigate(
+                            "browse?pick=true&action=relink&target=${current.id}",
+                        )
+                    },
+                ) {
+                    Text("Choose executable…")
+                }
             }
             MetadataRow("Folder", current.folderPath)
             MetadataRow("Executable", current.exeFileName)
@@ -217,13 +231,43 @@ fun GameDetailsScreen(
                     TextButton(
                         onClick = {
                             confirmRemove = false
-                            viewModel.deleteGameFiles { navController.popBackStack() }
+                            confirmDeleteFiles = true
                         },
                     ) { Text("Remove entry and delete files") }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    LaunchedEffect(viewModel.deleteBlocked) {
+        viewModel.deleteBlocked.collect { message ->
+            if (message != null) {
+                snackbarHostState.showSnackbar(message)
+                viewModel.clearDeleteBlocked()
+            }
+        }
+    }
+
+    if (confirmDeleteFiles) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteFiles = false },
+            title = { Text("Delete game files permanently?") },
+            text = {
+                Text("This permanently deletes the game folder from this device. This cannot be undone.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteFiles = false
+                        viewModel.deleteGameFiles { navController.popBackStack() }
+                    },
+                ) { Text("Delete permanently") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteFiles = false }) { Text("Cancel") }
             },
         )
     }

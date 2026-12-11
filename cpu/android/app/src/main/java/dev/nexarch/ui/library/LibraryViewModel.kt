@@ -29,10 +29,18 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
     private val _games = MutableStateFlow<List<Game>>(emptyList())
     val games: StateFlow<List<Game>> = _games
 
+    /** True until the first database emission arrives (skeleton state). */
+    var loading by mutableStateOf(true)
+        private set
+
     /** Invoked (main thread) after a folder registration completes. */
     var onRegistered: ((Game) -> Unit)? = null
 
     private var collectJob: Job? = null
+
+    /** True while a pull-to-refresh stat sweep is running. */
+    var refreshing by mutableStateOf(false)
+        private set
 
     init {
         restart()
@@ -57,13 +65,20 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
     }
 
     fun refresh() {
-        viewModelScope.launch(Dispatchers.IO) { repo.refreshStates() }
+        viewModelScope.launch {
+            refreshing = true
+            withContext(Dispatchers.IO) { repo.refreshStates() }
+            refreshing = false
+        }
     }
 
     private fun restart() {
         collectJob?.cancel()
         collectJob = viewModelScope.launch {
-            repo.observeGames(sort).collect { _games.value = it }
+            repo.observeGames(sort).collect {
+                _games.value = it
+                loading = false
+            }
         }
     }
 }

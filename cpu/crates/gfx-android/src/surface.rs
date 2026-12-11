@@ -13,6 +13,19 @@ use crate::ffi::{
     WINDOW_FORMAT_RGBA_8888,
 };
 
+/// Buffer handed out by the outstanding `ANativeWindow_lock`, remembered so
+/// `unlock_and_post` can snapshot it before posting (see
+/// [`AndroidSurface::capture_rgba`]).
+#[derive(Clone, Copy)]
+struct LockedBuffer {
+    bits: *mut u8,
+    width: u32,
+    height: u32,
+    /// Row stride in pixels (may exceed `width`).
+    stride: u32,
+    format: SurfaceFormat,
+}
+
 /// A `Surface` backed by the app's `SurfaceView` window.
 pub struct AndroidSurface {
     window: *mut ANativeWindow,
@@ -25,6 +38,15 @@ pub struct AndroidSurface {
     /// the region the following frame will repaint. The window system may
     /// expand it and reports back what still needs redrawing.
     pending_dirty: ARect,
+    /// Descriptor of the buffer currently locked by `lock`, if any. Cleared
+    /// by `unlock_and_post` (and by `release`) once the lock is balanced.
+    locked_buffer: Option<LockedBuffer>,
+    /// Set by `arm_capture_snapshot`; consumed by `capture_rgba`. While set,
+    /// the next `unlock_and_post` copies the frame it is about to post.
+    capture_armed: bool,
+    /// Last posted frame copied at `unlock_and_post` time (RGBA8888,
+    /// stride trimmed), taken by `capture_rgba`.
+    snapshot: Option<(u32, u32, Vec<u8>)>,
 }
 
 // SAFETY: the pointer is an opaque, thread-safe NDK window handle. All access
@@ -44,6 +66,9 @@ impl AndroidSurface {
             lost: window.is_null(),
             locked: false,
             pending_dirty: ARect::full(width, height),
+            locked_buffer: None,
+            capture_armed: false,
+            snapshot: None,
         }
     }
 
@@ -61,6 +86,9 @@ impl AndroidSurface {
         }
         self.lost = true;
         self.locked = false;
+        self.locked_buffer = None;
+        self.capture_armed = false;
+        self.snapshot = None;
     }
 }
 
@@ -71,68 +99,102 @@ impl Drop for AndroidSurface {
 }
 
 impl AndroidSurface {
-    /// Copy the last posted frame's pixels out as RGBA8888
-    /// (top-down, stride trimmed). Locks and re-posts the window
-    /// unchanged; returns None when lost, already locked, or the
-    /// buffer format is unsupported.
+    /// Ask for the next posted frame to be copied for [`Self::capture_rgba`].
+    ///
+    /// The copy is made inside `unlock_and_post`, while that frame's buffer
+    /// is still locked, so captures cost nothing on frames nobody asked for.
+    pub fn arm_capture_snapshot(&mut self) {
+        self.capture_armed = true;
+    }
+
+    /// Take the frame copied by the last armed `unlock_and_post` as
+    /// RGBA8888 (top-down, stride trimmed), or `None` if no armed frame
+    /// has posted yet. Taking disarms capture; a later capture must re-arm.
+    ///
+    /// This deliberately does *not* lock the window again. The previous
+    /// implementation locked a fresh back buffer and "re-posted it
+    /// unchanged", but `ANativeWindow_lock` hands out the next buffer to
+    /// draw into — its contents are whatever that slot held one rotation
+    /// ago (stale or undefined outside the requested bounds), not the last
+    /// posted frame — and the extra post put that stale buffer back on
+    /// screen until the next present. Copying at post time returns exactly
+    /// the frame that was displayed, never touches `pending_dirty`, performs
+    /// no extra lock/unlock pair, and cannot mark the surface lost.
     pub fn capture_rgba(&mut self) -> Option<(u32, u32, Vec<u8>)> {
-        if self.window.is_null() || self.lost || self.locked {
-            return None;
+        self.capture_armed = false;
+        self.snapshot.take()
+    }
+
+    /// Copy the currently locked buffer into `snapshot`. Caller must hold
+    /// the lock; called from `unlock_and_post` just before posting.
+    /// Invalid geometry (zero size, `stride < width`, overflowing byte
+    /// count) leaves any previous snapshot untouched rather than reading
+    /// out of bounds or panicking while the window is locked.
+    fn snapshot_locked(&mut self) {
+        let Some(locked) = self.locked_buffer else {
+            return;
+        };
+        let (width, height, stride) = (locked.width, locked.height, locked.stride);
+        if locked.bits.is_null() || width == 0 || height == 0 || stride < width {
+            self.snapshot = None;
+            return;
         }
-        let mut buffer = ANativeWindow_Buffer::zeroed();
-        let mut bounds = ARect::full(self.width, self.height);
-        // SAFETY: `buffer` and `bounds` are valid out-parameters.
-        let rc = unsafe { ANativeWindow_lock(self.window, &mut buffer, &mut bounds) };
-        if rc != 0 || buffer.bits.is_null() {
-            if rc == 0 {
-                // SAFETY: lock succeeded; balance it before bailing.
-                unsafe { ANativeWindow_unlockAndPost(self.window) };
-            }
-            self.lost = true;
-            return None;
-        }
-        let width = buffer.width.max(0) as u32;
-        let height = buffer.height.max(0) as u32;
-        let stride = buffer.stride.max(0) as usize;
-        let bits = buffer.bits.cast::<u8>();
-        let mut out = Vec::with_capacity((width * height * 4) as usize);
-        match buffer.format {
-            WINDOW_FORMAT_RGBA_8888 => {
+        let Some(capacity) = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+        else {
+            self.snapshot = None;
+            return;
+        };
+        let stride = stride as usize;
+        let bits = locked.bits;
+        let mut out = Vec::with_capacity(capacity);
+        match locked.format {
+            SurfaceFormat::Rgba8888 => {
                 for row in 0..height as usize {
-                    // SAFETY: locked buffer, row within stride*height.
-                    let src = unsafe { bits.add(row * stride * 4) };
+                    let Some(offset) = row.checked_mul(stride).and_then(|px| px.checked_mul(4))
+                    else {
+                        return;
+                    };
+                    // SAFETY: locked buffer; `stride >= width` was checked
+                    // and `row < height`, so this row is within the
+                    // `stride * height` allocation.
+                    let src = unsafe { bits.add(offset) };
                     let row_bytes =
-                        unsafe { std::slice::from_raw_parts(src, (width * 4) as usize) };
+                        unsafe { std::slice::from_raw_parts(src, width as usize * 4) };
                     out.extend_from_slice(row_bytes);
                 }
             }
-            WINDOW_FORMAT_RGB_565 => {
+            SurfaceFormat::Rgb565 => {
                 for row in 0..height as usize {
                     for x in 0..width as usize {
-                        let at = row * stride * 2 + x * 2;
-                        // SAFETY: locked buffer, index within bounds.
+                        let Some(at) = row
+                            .checked_mul(stride)
+                            .and_then(|px| px.checked_add(x))
+                            .and_then(|px| px.checked_mul(2))
+                        else {
+                            return;
+                        };
+                        // SAFETY: locked buffer, index within `stride * height`.
                         let value =
                             unsafe { std::ptr::read_unaligned(bits.add(at).cast::<u16>()) };
-                        let r = ((value >> 11) & 0x1F) as u8;
-                        let g = ((value >> 5) & 0x3F) as u8;
-                        let b = (value & 0x1F) as u8;
-                        out.push((r << 3) | (r >> 2));
-                        out.push((g << 2) | (g >> 4));
-                        out.push((b << 3) | (b >> 2));
-                        out.push(0xFF);
+                        out.extend_from_slice(&expand_rgb565(value));
                     }
                 }
             }
-            _ => {
-                // SAFETY: lock outstanding; balance before bailing.
-                unsafe { ANativeWindow_unlockAndPost(self.window) };
-                return None;
-            }
         }
-        // SAFETY: lock outstanding; re-post the unchanged buffer.
-        unsafe { ANativeWindow_unlockAndPost(self.window) };
-        Some((width, height, out))
+        self.snapshot = Some((width, height, out));
     }
+}
+
+/// Expand one `WINDOW_FORMAT_RGB_565` pixel to RGBA8888. Bit layout matches
+/// `gfx_shade::dither_565` (red `0xF800`, green `0x07E0`, blue `0x001F`);
+/// 5/6-bit channels are widened by bit replication.
+fn expand_rgb565(value: u16) -> [u8; 4] {
+    let r = ((value >> 11) & 0x1F) as u8;
+    let g = ((value >> 5) & 0x3F) as u8;
+    let b = (value & 0x1F) as u8;
+    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 0xFF]
 }
 
 impl Surface for AndroidSurface {
@@ -147,6 +209,12 @@ impl Surface for AndroidSurface {
     fn set_geometry(&mut self, width: u32, height: u32, format: SurfaceFormat) -> Result<()> {
         if self.window.is_null() || self.lost {
             return Err(GfxError::SurfaceLost);
+        }
+        if self.locked {
+            return Err(GfxError::FrameInProgress);
+        }
+        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err(GfxError::Unsupported("surface geometry out of range"));
         }
         let native_format = match format {
             SurfaceFormat::Rgba8888 => WINDOW_FORMAT_RGBA_8888,
@@ -170,6 +238,8 @@ impl Surface for AndroidSurface {
         self.height = height;
         self.format = format;
         self.pending_dirty = ARect::full(width, height);
+        // A snapshot from the old geometry no longer matches the window.
+        self.snapshot = None;
         Ok(())
     }
 
@@ -211,10 +281,31 @@ impl Surface for AndroidSurface {
         // The system may have widened the dirty region it needs repainted.
         self.pending_dirty = bounds;
         self.locked = true;
+        self.locked_buffer = Some(LockedBuffer {
+            bits: buffer.bits.cast::<u8>(),
+            width: buffer.width,
+            height: buffer.height,
+            stride: buffer.stride,
+            format,
+        });
 
         let bpp = format.bytes_per_pixel();
-        let stride = buffer.stride as usize * bpp;
-        let len = stride * buffer.height as usize;
+        if buffer.width <= 0 || buffer.height <= 0 || buffer.stride < buffer.width {
+            // SAFETY: the window is locked; balance before bailing.
+            unsafe { ANativeWindow_unlockAndPost(self.window) };
+            self.lost = true;
+            return Err(GfxError::SurfaceLost);
+        }
+        let Some(stride) = (buffer.stride as usize).checked_mul(bpp) else {
+            unsafe { ANativeWindow_unlockAndPost(self.window) };
+            self.lost = true;
+            return Err(GfxError::SurfaceLost);
+        };
+        let Some(len) = stride.checked_mul(buffer.height as usize) else {
+            unsafe { ANativeWindow_unlockAndPost(self.window) };
+            self.lost = true;
+            return Err(GfxError::SurfaceLost);
+        };
         Ok(SurfaceBuffer::new(
             buffer.bits.cast::<u8>(),
             len,
@@ -250,11 +341,21 @@ impl Surface for AndroidSurface {
             }
         };
 
+        // Snapshot while still locked if capture was armed before this
+        // frame; `capture_rgba` must never re-lock for a readback.
+        if self.capture_armed {
+            self.snapshot_locked();
+        }
+
         // SAFETY: a successful `lock` is outstanding on this window.
         let rc = unsafe { ANativeWindow_unlockAndPost(self.window) };
         self.locked = false;
+        self.locked_buffer = None;
         if rc != 0 {
             self.lost = true;
+            // The frame was not posted; do not serve it as displayed.
+            self.capture_armed = false;
+            self.snapshot = None;
             return Err(GfxError::SurfaceLost);
         }
         Ok(())

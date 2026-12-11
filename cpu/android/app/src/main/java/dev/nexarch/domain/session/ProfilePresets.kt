@@ -9,7 +9,8 @@ package dev.nexarch.domain.session
 enum class ProfilePreset(val code: Int, val label: String, val stepsPerFrame: Int) {
     Low(0, "Low", 20_000),
     Medium(1, "Medium", 60_000),
-    High(2, "High", 120_000);
+    High(2, "High", 120_000),
+    Custom(-1, "Custom", 60_000);
 
     companion object {
         fun fromCode(code: Int): ProfilePreset =

@@ -1,39 +1,59 @@
 package dev.nexarch.ui.browse
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import dev.nexarch.util.Paths
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/**
- * File explorer state (plan §7.4): current directory + sorted
- * listing, loaded off the main thread. Folders first, then name.
- */
-class BrowseViewModel : ViewModel() {
+/** Listing order for the file explorer (plan §7.4). */
+enum class BrowseSort { NAME, SIZE, DATE }
 
-    var currentDir by mutableStateOf(Paths.defaultBrowseRoot())
+/**
+ * File explorer state (plan §7.4): current directory persisted in
+ * the SavedStateHandle, sorted listings loaded off the main
+ * thread, capped with a truncated flag for oversized folders.
+ */
+class BrowseViewModel(private val savedStateHandle: SavedStateHandle) : ViewModel() {
+
+    var currentDir by mutableStateOf(
+        savedStateHandle.get<String>("browse_path")
+            ?.let(::File)
+            ?.takeIf { it.isDirectory }
+            ?: Paths.defaultBrowseRoot(),
+    )
         private set
+
     var entries by mutableStateOf<List<File>>(emptyList())
         private set
+
     var error by mutableStateOf<String?>(null)
+        private set
+
+    var truncated by mutableStateOf(false)
+        private set
+
+    var sortMode by mutableStateOf(BrowseSort.NAME)
         private set
 
     init {
         load()
     }
 
+    fun setSort(mode: BrowseSort) {
+        sortMode = mode
+        load()
+    }
+
     fun open(dir: File) {
         currentDir = dir
+        savedStateHandle["browse_path"] = dir.absolutePath
         load()
     }
 
@@ -48,21 +68,46 @@ class BrowseViewModel : ViewModel() {
         }
     }
 
+    fun createFolder(name: String): Boolean {
+        val clean = name.trim().trim('/').trim('\\')
+        if (clean.isEmpty() || clean.contains('/') || clean.contains('\\')) return false
+        val created = runCatching { File(currentDir, clean).mkdirs() }.getOrDefault(false)
+        if (created) load()
+        return created
+    }
 
     private fun load() {
         val dir = currentDir
+        val mode = sortMode
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    dir.listFiles()
-                        ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
-                        ?.take(MAX_ENTRIES)
-                        ?: emptyList()
+                    val all = dir.listFiles()?.toList() ?: emptyList()
+                    val sorted = when (mode) {
+                        BrowseSort.NAME -> all.sortedWith(
+                            compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() },
+                        )
+                        BrowseSort.SIZE -> all.sortedWith(
+                            compareBy<File> { !it.isDirectory }.thenByDescending { it.length() },
+                        )
+                        BrowseSort.DATE -> all.sortedWith(
+                            compareBy<File> { !it.isDirectory }.thenByDescending { it.lastModified() },
+                        )
+                    }
+                    sorted to (all.size > MAX_ENTRIES)
                 }
             }
             result.fold(
-                onSuccess = { entries = it; error = null },
-                onFailure = { entries = emptyList(); error = it.message ?: "Cannot open this folder" },
+                onSuccess = { (list, wasTruncated) ->
+                    entries = list.take(MAX_ENTRIES)
+                    truncated = wasTruncated || list.size > MAX_ENTRIES
+                    error = null
+                },
+                onFailure = {
+                    entries = emptyList()
+                    truncated = false
+                    error = it.message ?: "Cannot open this folder"
+                },
             )
         }
     }

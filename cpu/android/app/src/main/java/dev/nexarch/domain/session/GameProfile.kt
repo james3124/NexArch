@@ -27,6 +27,9 @@ data class GameProfile(
     fun sanitized(): GameProfile = copy(
         stepBudget = stepBudget.coerceIn(1_000, 500_000),
         resolutionScale = resolutionScale.coerceIn(0.25f, 1.0f),
+        env = env.filterKeys { key ->
+            key.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$"))
+        },
         schema = CURRENT_SCHEMA,
     )
 

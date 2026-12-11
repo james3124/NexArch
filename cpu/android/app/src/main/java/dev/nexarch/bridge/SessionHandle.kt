@@ -7,6 +7,7 @@ data class SessionTelemetry(
     val framesPresented: Long,
     val presented: Boolean,
     val sessionMs: Long,
+    val destroyMs: Long = 0,
 ) {
     companion object {
         val EMPTY = SessionTelemetry(0, 0, 0, false, 0)
@@ -30,6 +31,7 @@ object SessionHandle {
             framesPresented = at(2),
             presented = at(3) != 0L,
             sessionMs = at(4),
+            destroyMs = at(5),
         )
     }
 

@@ -1,18 +1,19 @@
 package dev.nexarch.ui.library
 
-import androidx.lifecycle.viewmodel.compose.viewModel
-import dev.nexarch.ui.viewModelFactory
-
-import androidx.compose.foundation.combinedClickable
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -23,27 +24,35 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PullToRefreshBox
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.navigation.NavController
+import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nexarch.R
 import dev.nexarch.data.files.CoverStore
 import dev.nexarch.domain.library.GameSort
@@ -51,48 +60,81 @@ import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.Game
 import dev.nexarch.domain.model.GameState
 import dev.nexarch.ui.theme.Dimens
+import dev.nexarch.ui.viewModelFactory
+import dev.nexarch.util.Paths
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Library grid (plan §7.1). Thin-registration source picking walks
- *  through the browser in pick mode; the picked folder returns via
- *  the previous back-stack entry's savedStateHandle. */
+/** Library grid (plan §7.1): skeleton loading, debounced search,
+ *  sort menu, pull-to-refresh stat sweep, wide-screen rail,
+ *  degraded-access banner, long-press game menu. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
-    navController: NavController,
+    navController: androidx.navigation.NavController,
     repository: LibraryRepository,
     coverStore: CoverStore,
+    checkOnLaunch: Boolean = true,
 ) {
     val viewModel: LibraryViewModel = viewModel(
         factory = viewModelFactory { LibraryViewModel(repository) },
     )
-
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    LaunchedEffect(checkOnLaunch) { if (checkOnLaunch) viewModel.refresh() }
 
     val games by viewModel.games.collectAsState()
-    var menuForGame by remember { mutableStateOf<Game?>(null) }
     val query = viewModel.query
-    val visible = if (query.isBlank()) {
+    var debouncedQuery by remember { mutableStateOf("") }
+    LaunchedEffect(query) {
+        delay(150)
+        debouncedQuery = query
+    }
+    var menuForGame by remember { mutableStateOf<Game?>(null) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
+    val visible = if (debouncedQuery.isBlank()) {
         games
     } else {
-        games.filter { it.title.contains(query, ignoreCase = true) }
+        games.filter { it.title.contains(debouncedQuery, ignoreCase = true) }
     }
+
+    val context = LocalContext.current
+    val hasAccess by produceState(initialValue = true) {
+        value = withContext(Dispatchers.IO) { Paths.hasAllFilesAccess(context) }
+    }
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val padH = if (landscape) Dimens.screenPaddingLandscape else Dimens.screenPadding
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.library_title)) },
                 actions = {
-                    TextButton(onClick = {
-                        val next = GameSort.entries[
-                            (viewModel.sort.ordinal + 1) % GameSort.entries.size
-                        ]
-                        viewModel.setSort(next)
-                    }) {
-                        Text(sortLabel(viewModel.sort))
+                    Box {
+                        TextButton(onClick = { sortMenuOpen = true }) {
+                            Text(sortLabel(viewModel.sort))
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuOpen,
+                            onDismissRequest = { sortMenuOpen = false },
+                        ) {
+                            GameSort.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(sortLabel(option)) },
+                                    onClick = {
+                                        viewModel.setSort(option)
+                                        sortMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    TextButton(onClick = { navController.navigate("diagnostics") }) {
+                        Text("Diagnostics")
+                    }
+                    TextButton(onClick = { navController.navigate("browse?pick=false") }) {
+                        Text("Browse")
                     }
                     TextButton(onClick = { navController.navigate("settings") }) {
                         Text(stringResource(R.string.settings_title))
@@ -106,102 +148,232 @@ fun LibraryScreen(
             }
         },
     ) { padding ->
-        Column(
+        androidx.compose.foundation.layout.BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = viewModel::setQuery,
-                placeholder = { Text("Search games") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Dimens.screenPadding, vertical = Dimens.spacingSm),
-            )
-            if (visible.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(Dimens.screenPadding),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = stringResource(R.string.library_empty_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = stringResource(R.string.library_empty_body),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = Dimens.spacingSm),
-                    )
-                    Button(
-                        onClick = { navController.navigate("import") },
-                        modifier = Modifier.padding(top = Dimens.spacingLg),
-                    ) {
-                        Text(stringResource(R.string.add_game))
+            val wide = maxWidth >= 600.dp
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (wide) {
+                    NavigationRail {
+                        NavigationRailItem(
+                            selected = true,
+                            onClick = {},
+                            icon = { Text("▦") },
+                            label = { Text("Library") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate("diagnostics") },
+                            icon = { Text("◉") },
+                            label = { Text("Diagnostics") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate("browse?pick=false") },
+                            icon = { Text("▤") },
+                            label = { Text("Browse") },
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = { navController.navigate("settings") },
+                            icon = { Text("⚙") },
+                            label = { Text("Settings") },
+                        )
                     }
                 }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 160.dp),
-                    contentPadding = PaddingValues(Dimens.screenPadding),
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
-                    verticalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
-                    modifier = Modifier.fillMaxSize(),
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
-                    items(visible, key = { it.id }) { game ->
-                        Box {
-                            GameCard(
-                                game = game,
-                                coverStore = coverStore,
-                                onClick = { navController.navigate("details/${game.id}") },
-                                onLongClick = { menuForGame = game },
-                            )
-                            DropdownMenu(
-                                expanded = menuForGame?.id == game.id,
-                                onDismissRequest = { menuForGame = null },
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = Dimens.maxContentWidth)
+                            .fillMaxWidth(),
+                    ) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = viewModel::setQuery,
+                            placeholder = { Text("Search games") },
+                            singleLine = true,
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    TextButton(onClick = { viewModel.setQuery("") }) {
+                                        Text("×")
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = padH, vertical = Dimens.spacingSm),
+                        )
+                        if (!hasAccess) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = padH),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text("Play") },
-                                    onClick = {
-                                        menuForGame = null
-                                        navController.navigate("play?gameId=${game.id}")
-                                    },
+                                Text(
+                                    "Limited storage access — some folders may be unavailable.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Details") },
-                                    onClick = {
-                                        menuForGame = null
-                                        navController.navigate("details/${game.id}")
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Edit profile") },
-                                    onClick = {
-                                        menuForGame = null
-                                        navController.navigate("profile/${game.id}")
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Diagnostics") },
-                                    onClick = {
-                                        menuForGame = null
-                                        navController.navigate("diagnostics?gameId=${game.id}")
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Remove…") },
-                                    onClick = {
-                                        menuForGame = null
-                                        navController.navigate("details/${game.id}")
-                                    },
-                                )
+                                TextButton(onClick = { navController.navigate("settings") }) {
+                                    Text("Settings")
+                                }
+                            }
+                        }
+                        when {
+                            viewModel.loading && games.isEmpty() -> {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(minSize = 160.dp),
+                                    contentPadding = PaddingValues(padH),
+                                    horizontalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
+                                    verticalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    items(6) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.height(150.dp),
+                                        ) {}
+                                    }
+                                }
+                            }
+                            visible.isEmpty() && debouncedQuery.isNotBlank() -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(padH),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        "No matches for “$debouncedQuery”",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Button(
+                                        onClick = { viewModel.setQuery("") },
+                                        modifier = Modifier.padding(top = Dimens.spacingMd),
+                                    ) {
+                                        Text("Clear search")
+                                    }
+                                }
+                            }
+                            visible.isEmpty() -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(padH),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.library_empty_title),
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.library_empty_body),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(top = Dimens.spacingSm),
+                                    )
+                                    Button(
+                                        onClick = { navController.navigate("import") },
+                                        modifier = Modifier.padding(top = Dimens.spacingLg),
+                                    ) {
+                                        Text(stringResource(R.string.add_game))
+                                    }
+                                }
+                            }
+                            else -> {
+                                PullToRefreshBox(
+                                    isRefreshing = viewModel.refreshing,
+                                    onRefresh = { viewModel.refresh() },
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Adaptive(minSize = 160.dp),
+                                        contentPadding = PaddingValues(padH),
+                                        horizontalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
+                                        verticalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) {
+                                        items(visible, key = { it.id }) { game ->
+                                            Box {
+                                                GameCard(
+                                                    game = game,
+                                                    coverStore = coverStore,
+                                                    onClick = {
+                                                        navController.navigate("details/${game.id}")
+                                                    },
+                                                    onLongClick = { menuForGame = game },
+                                                    onPlay = {
+                                                        navController.navigate(
+                                                            "play?gameId=${game.id}",
+                                                        )
+                                                    },
+                                                )
+                                                DropdownMenu(
+                                                    expanded = menuForGame?.id == game.id,
+                                                    onDismissRequest = { menuForGame = null },
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Play") },
+                                                        onClick = {
+                                                            menuForGame = null
+                                                            navController.navigate(
+                                                                "play?gameId=${game.id}",
+                                                            )
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Details") },
+                                                        onClick = {
+                                                            menuForGame = null
+                                                            navController.navigate(
+                                                                "details/${game.id}",
+                                                            )
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Edit profile") },
+                                                        onClick = {
+                                                            menuForGame = null
+                                                            navController.navigate(
+                                                                "profile/${game.id}",
+                                                            )
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Diagnostics") },
+                                                        onClick = {
+                                                            menuForGame = null
+                                                            navController.navigate(
+                                                                "diagnostics?gameId=${game.id}",
+                                                            )
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Remove…") },
+                                                        onClick = {
+                                                            menuForGame = null
+                                                            navController.navigate(
+                                                                "details/${game.id}",
+                                                            )
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -217,8 +389,9 @@ private fun GameCard(
     coverStore: CoverStore,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onPlay: () -> Unit,
 ) {
-    val cover by produceState<android.graphics.Bitmap?>(
+    val cover by produceState<Bitmap?>(
         initialValue = null,
         game.id,
         game.folderPath,
@@ -228,10 +401,13 @@ private fun GameCard(
         }
     }
     Card(
-        modifier = Modifier.combinedClickable(
-            onClick = onClick,
-            onLongClick = onLongClick,
-        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .semantics {
+                contentDescription =
+                    "${game.title}, ${game.engineKind.label}, ${game.state.label}"
+            },
     ) {
         Column(modifier = Modifier.padding(Dimens.spacingMd)) {
             Box(
@@ -255,6 +431,14 @@ private fun GameCard(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
+                Button(
+                    onClick = onPlay,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(Dimens.spacingXs),
+                ) {
+                    Text("▶")
+                }
             }
             Text(
                 text = game.title,
@@ -266,6 +450,16 @@ private fun GameCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            game.lastPlayedAt?.let { lastPlayed ->
+                Text(
+                    text = "Last played " + java.text.SimpleDateFormat(
+                        "MMM d",
+                        java.util.Locale.US,
+                    ).format(java.util.Date(lastPlayed)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (game.state != GameState.READY) {
                 Text(
                     text = game.state.label,

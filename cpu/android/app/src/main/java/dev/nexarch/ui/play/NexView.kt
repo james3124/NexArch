@@ -1,4 +1,4 @@
-package dev.nexarch
+package dev.nexarch.ui.play
 
 import android.content.Context
 import android.os.Build
@@ -62,11 +62,17 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (width == widthPx && height == heightPx && session != 0L) return
-        stopSession()
+        val sizeChanged = width != widthPx || height != heightPx
         widthPx = width
         heightPx = height
-        startSession(holder.surface)
-        if (resumed) startFrames()
+        if (session != 0L && sizeChanged) {
+            // Resize in place (plan §11.4): the bridge applies the new
+            // geometry on its render thread; no session recreate.
+            NexBridge.nativeResize(width, height, refreshHz)
+        } else if (session == 0L) {
+            startSession(holder.surface)
+            if (resumed) startFrames()
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -134,25 +140,32 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         session = 0L
     }
 
+    private fun pointerIdFor(event: MotionEvent, index: Int): Int =
+        if (event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS) {
+            0
+        } else {
+            event.getPointerId(index)
+        }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (session == 0L) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = event.actionIndex
-                NexBridge.nativeTouch(0, event.getPointerId(i), event.getX(i), event.getY(i))
+                NexBridge.nativeTouch(0, pointerIdFor(event, i), event.getX(i), event.getY(i))
             }
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until event.pointerCount) {
-                    NexBridge.nativeTouch(2, event.getPointerId(i), event.getX(i), event.getY(i))
+                    NexBridge.nativeTouch(2, pointerIdFor(event, i), event.getX(i), event.getY(i))
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val i = event.actionIndex
-                NexBridge.nativeTouch(1, event.getPointerId(i), event.getX(i), event.getY(i))
+                NexBridge.nativeTouch(1, pointerIdFor(event, i), event.getX(i), event.getY(i))
             }
             MotionEvent.ACTION_CANCEL -> {
                 for (i in 0 until event.pointerCount) {
-                    NexBridge.nativeTouch(1, event.getPointerId(i), event.getX(i), event.getY(i))
+                    NexBridge.nativeTouch(1, pointerIdFor(event, i), event.getX(i), event.getY(i))
                 }
             }
             else -> return false

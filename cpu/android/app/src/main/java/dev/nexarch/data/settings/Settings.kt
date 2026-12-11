@@ -41,10 +41,11 @@ data class Settings(
         hudRefreshMs = hudRefreshMs.coerceIn(100, 1_000),
         logKeepDays = logKeepDays.coerceIn(1, 365),
         confirmBeforeDeleteFiles = true,
-        envOverrides = envOverrides.filterKeys { it.isNotBlank() },
+        envOverrides = envOverrides.filterKeys { ENV_KEY_REGEX.matches(it) },
     )
 
     companion object {
+        private val ENV_KEY_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
         val DEFAULT = Settings()
     }
 }

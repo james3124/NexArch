@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -36,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -49,7 +52,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.nexarch.AppContainer
-import dev.nexarch.NexView
 import dev.nexarch.R
 import dev.nexarch.bridge.AudioEngine
 import dev.nexarch.bridge.GamepadInput
@@ -57,6 +59,7 @@ import dev.nexarch.bridge.LogPump
 import dev.nexarch.bridge.NexBridge
 import dev.nexarch.bridge.PlayInputRouter
 import dev.nexarch.bridge.SessionHandle
+import dev.nexarch.data.settings.LatencyClass
 import dev.nexarch.data.settings.Settings
 import dev.nexarch.domain.model.Game
 import dev.nexarch.domain.model.PlaySession
@@ -122,12 +125,12 @@ fun PlayScreen(
             else -> container.libraryRepository.profileFor(current)
         }
     }
-    val params by produceState<Array<String>?>(initialValue = null, gameId, profile) {
+    val params by produceState<Array<String>?>(initialValue = null, gameId, exePath, profile) {
         val currentGame = game
         val currentProfile = profile
         val globals = container.settings.current()
         value = when {
-            gameId == null -> emptyArray()
+            gameId == null && exePath == null -> emptyArray()
             currentGame == null || currentProfile == null -> null
             else -> LaunchFactory.build(
                 currentGame,
@@ -191,6 +194,14 @@ private fun PlaySession(
     }
     var hudOn by remember(hudDefault) { mutableStateOf(hudDefault) }
     var telemetry by remember { mutableStateOf(dev.nexarch.bridge.SessionTelemetry.EMPTY) }
+    var endedText by remember { mutableStateOf<String?>(null) }
+    var audioMuted by remember(profile?.audioEnabled) {
+        mutableStateOf(profile?.audioEnabled == false)
+    }
+    var lastInteractionAt by remember { mutableLongStateOf(0L) }
+    var sheetVisible by remember { mutableStateOf(true) }
+    var exitArmed by remember { mutableStateOf(false) }
+    var lastExitCode by remember { mutableIntStateOf(-1) }
     var coverOffer by remember { mutableStateOf(false) }
     var coverDone by remember { mutableStateOf(false) }
     val coverExists by produceState(initialValue = false, game?.id) {
@@ -200,7 +211,9 @@ private fun PlaySession(
     }
 
     // --- input mode state (M5, plan §12) ----------------------------------
-    val inputMode = profile?.inputMode ?: InputMode.Direct
+    var inputMode by remember(profile?.inputMode) {
+        mutableStateOf(profile?.inputMode ?: InputMode.Direct)
+    }
     val touchLayout = remember(profile?.touchLayout, game?.engineKind) {
         profile?.touchLayout?.let { TouchLayout.fromJson(it) }
             ?: TouchLayout.defaultsFor(
@@ -238,7 +251,12 @@ private fun PlaySession(
     val audioManager = remember(context) {
         context.getSystemService(AudioManager::class.java)
     }
-    val audioEngine = remember(scope, audioManager) { AudioEngine(scope, audioManager) }
+    val latencyClass by produceState(initialValue = LatencyClass.Balanced, container) {
+        value = container.settings.current().audioLatencyClass
+    }
+    val audioEngine = remember(scope, audioManager, latencyClass) {
+        AudioEngine(scope, audioManager, if (latencyClass == LatencyClass.Balanced) 2 else 1)
+    }
     val logPump = remember(scope) { LogPump(scope) }
 
     DisposableEffect(audioEngine, logPump) {
@@ -252,14 +270,17 @@ private fun PlaySession(
                 // Fire-and-forget on a fresh scope: the composition
                 // scope may already be cancelling during dispose.
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    val current = SessionHandle.telemetry()
+                    // Cached telemetry/exit: the bridge session may
+                    // already be destroyed by the time dispose runs.
+                    val current = telemetry
                     container.libraryRepository.recordSessionEnd(
                         PlaySession(
                             id = sessionId,
                             gameId = endGameId,
                             startedAt = started,
                             endedAt = System.currentTimeMillis(),
-                            exitCode = SessionHandle.guestExitCode().takeIf { it >= 0 },
+                            exitCode = lastExitCode.takeIf { it >= 0 }
+                                ?: SessionHandle.guestExitCode().takeIf { it >= 0 },
                             presented = current.presented,
                             framesPresented = current.framesPresented,
                             stepsExecuted = current.steps,
@@ -268,6 +289,19 @@ private fun PlaySession(
                             failureCode = SessionHandle.lastError().takeIf { it != 0 },
                             ephemeral = ephemeral,
                         ),
+                    )
+                    endGameId?.let { gameId ->
+                        val folder = game?.folderPath?.let(::File)
+                        if (folder != null) {
+                            container.diagnosticsStore.markLastSession(folder, started)
+                        }
+                    }
+                    (context.applicationContext as? dev.nexarch.NexArchApplication)
+                        ?.clearCrashMarker()
+                    dev.nexarch.util.ShellLog.log(
+                        "session",
+                        "ended game=${game?.title ?: "ephemeral"} " +
+                            "presented=${current.presented} steps=${current.steps}",
                     )
                 }
             }
@@ -278,8 +312,14 @@ private fun PlaySession(
     DisposableEffect(nexView, lifecycleOwner, launched) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> if (launched) nexView.onResumed()
-                Lifecycle.Event.ON_PAUSE -> nexView.onPaused()
+                Lifecycle.Event.ON_RESUME -> if (launched) {
+                    nexView.onResumed()
+                    audioEngine.resumeTrack()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    nexView.onPaused()
+                    audioEngine.pauseTrack()
+                }
                 else -> Unit
             }
         }
@@ -296,10 +336,17 @@ private fun PlaySession(
         var flatSinceMs = 0L
         var warnedFlat = false
         var warnedNoFrame = false
+        var warnedAudio = false
+        var lastUnderruns = 0L
         while (currentCoroutineContext().isActive) {
             delay(settingsForRotation.hudRefreshMs.toLong().coerceIn(100, 1_000))
             val next = SessionHandle.telemetry()
             telemetry = next
+            val exit = SessionHandle.guestExitCode()
+            if (exit >= 0) lastExitCode = exit
+            if (exit >= 0 && endedText == null) {
+                endedText = "Game exited (code $exit)."
+            }
             if (!next.presented && next.sessionMs > 10_000 && !warnedNoFrame) {
                 errorText =
                     "The game is running but nothing has been drawn yet. " +
@@ -321,7 +368,49 @@ private fun PlaySession(
                 flatSinceMs = 0L
             }
             lastSteps = next.steps
+            val underrunsNow = audioEngine.underruns
+            if (underrunsNow - lastUnderruns >= 5 && !warnedAudio) {
+                errorText =
+                    "Audio is stuttering at this quality — a lower profile may run smoother."
+                warnedAudio = true
+            }
+            lastUnderruns = underrunsNow
         }
+    }
+
+    LaunchedEffect(launched, menuOpen, editing, lastInteractionAt) {
+        sheetVisible = true
+        if (launched && !menuOpen && !editing) {
+            delay(2_500)
+            sheetVisible = false
+        }
+    }
+    LaunchedEffect(exitArmed) {
+        if (exitArmed) {
+            delay(3_000)
+            exitArmed = false
+        }
+    }
+    LaunchedEffect(launched) {
+        if (!launched) return@LaunchedEffect
+        while (currentCoroutineContext().isActive) {
+            GamepadInput.flush()
+            delay(16)
+        }
+    }
+    DisposableEffect(launched) {
+        val manager = context.getSystemService(
+            android.hardware.input.InputManager::class.java,
+        )
+        val listener = object : android.hardware.input.InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) {}
+            override fun onInputDeviceChanged(deviceId: Int) {}
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                GamepadInput.onDeviceRemoved(deviceId)
+            }
+        }
+        if (launched) manager?.registerInputDeviceListener(listener, null)
+        onDispose { manager?.unregisterInputDeviceListener(listener) }
     }
 
     DisposableEffect(allowRotation, activity) {
@@ -334,6 +423,24 @@ private fun PlaySession(
         onDispose {
             activity?.requestedOrientation =
                 previous ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    LaunchedEffect(settingsForRotation.gamepadEnabled) {
+        GamepadInput.enabled = settingsForRotation.gamepadEnabled
+    }
+
+    DisposableEffect(settingsForRotation.keepScreenOn) {
+        val window = activity?.window
+        if (settingsForRotation.keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            nexView.keepScreenOn = true
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            nexView.keepScreenOn = false
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -365,7 +472,10 @@ private fun PlaySession(
     }
 
     fun startLogPump() {
-        val now = System.currentTimeMillis()
+        // Filename must match DiagnosticsStore.sessionLogFile(folder,
+        // startedAt) lookup — use the recorded session start, not a
+        // fresh timestamp (audit P0).
+        val now = startedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
         val file = if (game != null && !ephemeral) {
             File(File(File(game.folderPath, ".nexarch"), "logs"), "session-$now.log")
         } else {
@@ -430,11 +540,24 @@ private fun PlaySession(
                                 sendTouch(0, 0)
                                 sendTouch(1, 0)
                             },
-                            onLongPress = {
-                                sendTouch(0, 1)
-                                sendTouch(1, 1)
-                            },
+                            onLongPressStart = { sendTouch(0, 1) },
+                            onLongPressEnd = { sendTouch(1, 1) },
+                            onLongPressCancel = { sendTouch(1, 1) },
                         )
+                    }
+                    .pointerInput(launched) {
+                        // Two-finger tap = right click (§12.1).
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                val anyDown = event.changes.any { it.changedToDown() }
+                                if (pressedCount >= 2 && anyDown) {
+                                    sendTouch(0, 1)
+                                    sendTouch(1, 1)
+                                }
+                            }
+                        }
                     },
             )
         }
@@ -500,6 +623,28 @@ private fun PlaySession(
                             },
                         ) { Text("Restart session") }
                         TextButton(
+                            onClick = { hudOn = !hudOn; lastInteractionAt = System.currentTimeMillis() },
+                        ) { Text("HUD: ${if (hudOn) "On" else "Off"}") }
+                        Text(
+                            "Input mode: ${inputMode.name}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm)) {
+                            InputMode.entries.forEach { mode ->
+                                TextButton(
+                                    onClick = { inputMode = mode },
+                                    enabled = inputMode != mode,
+                                ) { Text(mode.name) }
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                audioMuted = !audioMuted
+                                audioEngine.setEnabled(!audioMuted)
+                            },
+                        ) { Text(if (audioMuted) "Unmute audio" else "Mute audio") }
+                        TextButton(
                             onClick = {
                                 if (keyboardShown) {
                                     keyboardController?.hide()
@@ -528,10 +673,14 @@ private fun PlaySession(
                         }
                         TextButton(
                             onClick = {
-                                menuOpen = false
-                                navController.popBackStack()
+                                if (exitArmed) {
+                                    menuOpen = false
+                                    navController.popBackStack()
+                                } else {
+                                    exitArmed = true
+                                }
                             },
-                        ) { Text("Exit game") }
+                        ) { Text(if (exitArmed) "Tap again to exit" else "Exit game") }
                     }
                 }
             }
@@ -563,6 +712,45 @@ private fun PlaySession(
                 }
             }
         }
+        if (launched && !sheetVisible && !menuOpen) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(Dimens.screenPadding),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                TextButton(
+                    onClick = { lastInteractionAt = System.currentTimeMillis() },
+                ) {
+                    Text("⋯")
+                }
+            }
+        }
+        endedText?.let { message ->
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = Dimens.spacingLg),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Column(modifier = Modifier.padding(Dimens.screenPadding)) {
+                    Text(message, style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm)) {
+                        Button(
+                            onClick = {
+                                endedText = null
+                                lastExitCode = -1
+                                nexView.restartSession()
+                            },
+                        ) { Text("Play again") }
+                        TextButton(onClick = { navController.popBackStack() }) {
+                            Text("Back")
+                        }
+                    }
+                }
+            }
+        }
+        if (sheetVisible || !launched) {
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -613,6 +801,7 @@ private fun PlaySession(
                         Button(
                             onClick = {
                                 preset = option
+                                lastInteractionAt = System.currentTimeMillis()
                                 if (launched) {
                                     NexBridge.nativeSetProfileCode(option.code)
                                     NexBridge.nativeSetStepBudget(option.stepsPerFrame)
@@ -626,13 +815,13 @@ private fun PlaySession(
                 }
                 if (launched) {
                     androidx.compose.material3.TextButton(
-                        onClick = { menuOpen = true },
+                        onClick = { menuOpen = true; lastInteractionAt = System.currentTimeMillis() },
                     ) {
                         Text("Menu")
                     }
                 }
                 androidx.compose.material3.TextButton(
-                    onClick = { hudOn = !hudOn },
+                    onClick = { hudOn = !hudOn; lastInteractionAt = System.currentTimeMillis() },
                 ) {
                     Text("HUD: ${if (hudOn) "On" else "Off"}")
                 }
@@ -641,6 +830,7 @@ private fun PlaySession(
                         nexView.setProfile(preset.code)
                         NexBridge.nativeSetStepBudget(preset.stepsPerFrame)
                         launched = true
+                        lastInteractionAt = System.currentTimeMillis()
                         errorText = null
                         startedAt = System.currentTimeMillis()
                         scope.launch(Dispatchers.IO) {
@@ -670,6 +860,7 @@ private fun PlaySession(
                     Text(stringResource(R.string.launch))
                 }
             }
+        }
         }
     }
 }
