@@ -868,7 +868,7 @@ menu (Section 5.4) — never exits.
 paused — surface frozen, "Paused" chip on resume), Ended (guest
 exited: brief "Game exited" card with Play again / Back to details),
 Failed (engine error: card with error code, "View diagnostics"
-button, Back — gaps are never shown as a silent black screen hang;
+button, Back — failures are never shown as a silent black screen hang;
 a watchdog (Section 16.3) surfaces "no frame for 10 s" with the same
 card).
 
@@ -917,7 +917,7 @@ is supported via the HUD menu in M3+ (bridge call, Section 11.2).
 
 ### 7.8 Diagnostics
 
-**Purpose:** answer "what happened?" for any game — gap #8 closure.
+**Purpose:** answer "what happened?" for any game.
 
 **Layout:** header with game selector (defaults to last played);
 session history list (date/time, duration, exit code, presented
@@ -1752,7 +1752,7 @@ uses the service (sub-second to seconds, cancellable in-process).
 ### 17.4 Wake locks and thermals
 
 A partial wake lock is held **only** while actively extracting
-(released per-entry idle gaps > 5 s), because SD writes stall on
+(released per-entry idle intervals > 5 s), because SD writes stall on
 sleep more than they save battery. No wake lock during play —
 Choreographer + audio already keep the device awake appropriately,
 and `FLAG_KEEP_SCREEN_ON` (§5.5) is the play-time mechanism.
