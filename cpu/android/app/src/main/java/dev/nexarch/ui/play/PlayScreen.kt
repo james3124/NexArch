@@ -247,7 +247,10 @@ private fun PlaySession(
         mutableStateOf(profile?.inputMode ?: InputMode.Direct)
     }
     val touchLayout = remember(profile?.touchLayout, game?.engineKind) {
+        // Legacy sidecars may carry "{}" (no seeded layout): fall
+        // back to the engine defaults rather than an empty overlay.
         profile?.touchLayout?.let { TouchLayout.fromJson(it) }
+            ?.takeIf { it.controls.isNotEmpty() }
             ?: TouchLayout.defaultsFor(
                 game?.engineKind ?: dev.nexarch.domain.model.EngineKind.UNKNOWN,
             )

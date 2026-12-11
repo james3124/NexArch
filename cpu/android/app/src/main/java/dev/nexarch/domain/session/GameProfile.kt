@@ -63,11 +63,14 @@ data class GameProfile(
                 EngineKind.COCOS -> ProfilePreset.Low
                 else -> ProfilePreset.Medium
             }
+            // NOTE: touch_layout is seeded at registration time in
+            // the data layer (LibraryRepositoryImpl.writeSidecarProfile),
+            // not here — defaultsFor must stay pure-JVM testable
+            // (TouchLayout.toJson needs org.json, a stub off-device).
             return GameProfile(
                 preset = preset,
                 stepBudget = preset.stepsPerFrame,
                 inputMode = if (engine == EngineKind.UNITY) InputMode.Relative else InputMode.Direct,
-                touchLayout = TouchLayout.defaultsFor(engine).toJson(),
             )
         }
 

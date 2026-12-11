@@ -27,7 +27,9 @@ class ProfilePresetsTest {
 
     @Test
     fun `unknown codes fall back to Medium`() {
-        assertEquals(ProfilePreset.Medium, ProfilePreset.fromCode(-1))
+        // -1 is Custom's code (see round-trip test above), not unknown.
+        assertEquals(ProfilePreset.Custom, ProfilePreset.fromCode(-1))
+        assertEquals(ProfilePreset.Medium, ProfilePreset.fromCode(-2))
         assertEquals(ProfilePreset.Medium, ProfilePreset.fromCode(3))
         assertEquals(ProfilePreset.Medium, ProfilePreset.fromCode(Int.MAX_VALUE))
     }

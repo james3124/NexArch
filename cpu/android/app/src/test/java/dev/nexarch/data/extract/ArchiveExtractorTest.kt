@@ -144,8 +144,13 @@ class ArchiveExtractorTest {
         val dest = File(tmp.root, "game").apply { mkdirs() }
         File(dest, "sentinel.txt").writeText("keep me")
 
+        // Confirmed-overwrite path (the production flow): the cancel
+        // lands during extraction, staging is wiped, and the
+        // pre-existing destination survives untouched.
         assertThrows(ExtractCancelled::class.java) {
-            ArchiveExtractor().extract(zip, dest, AtomicBoolean(true)) { _, _, _, _ -> }
+            ArchiveExtractor().extract(
+                zip, dest, AtomicBoolean(true), allowOverwrite = true,
+            ) { _, _, _, _ -> }
         }
 
         assertEquals("keep me", File(dest, "sentinel.txt").readText())
