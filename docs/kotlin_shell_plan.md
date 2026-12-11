@@ -53,11 +53,15 @@
 >   `0e48c12` "Shell: frame capture readback, IME text input,
 >   resolution scale, plan sweep (local)".
 >
-> Two items remain external to the commits above: Kotlin compilation
-> is verified by the GitHub CI `android` job (including
-> `testDebugUnitTest` and `assembleDebugAndroidTest`), and on-device
-> QA still has to be run and recorded per `docs/android_qa.md` —
-> no device-QA pass is claimed here.
+> Kotlin compilation + JVM tests are verified by the GitHub CI
+> `android` job: run `48898311249` (commit `9bdf814`, 2026-12-11) is
+> green end-to-end — `testDebugUnitTest` (80 tests), `assembleDebug`,
+> `assembleRelease` (unsigned, R8), `assembleDebugAndroidTest`,
+> zipalign gate, and artifact `nexarch-apks-9bdf814` uploaded
+> (debug 16.3 MB + release 6.6 MB, both containing
+> `libnexarch_android_bridge.so`). One item remains external:
+> on-device QA still has to be run and recorded per
+> `docs/android_qa.md` — no device-QA pass is claimed here.
 >
 > **Completion sweep (2026-12-11, audit-driven):** a section-by-section
 > audit of the implementation against this plan closed the remaining
@@ -82,16 +86,20 @@
 > per-variant `cargoNdkDebug/Release`, `-PdebugSigning` fallback,
 > zipalign CI gate, short-SHA artifacts; §4.8 fixtures
 > (`pe/*.exe`, `archives/tiny_game.zip`) + `FixtureGamesTest`;
-> Compose-test harness smoke (§19.2 wiring). Still external, by
-> design: the CI run that compiles/tests this sweep, and the
-> on-device QA pass (§19.4/H) — no APK was built locally for it.
+> Compose-test harness smoke (§19.2 wiring). CI verification of the
+> sweep is recorded above; still external: the on-device QA pass
+> (§19.4/H) — no APK was built locally for it.
 > Known retained deviations: `crates/gfx-android` stays in the
 > workspace as the bridge's Android surface implementation (it is
 > out of the direct `cargoNdk -p` list; deleting it would break
 > `nexarch-android-bridge`), unicode text glyphs remain for rail /
 > touch-control icons (TalkBack labels added), and the
 > HardcodedText-as-error lint migration of the remaining literal UI
-> strings is unfinished mechanical work.
+> strings is unfinished mechanical work. The sweep's CI verification
+> is recorded above (run `48898311249` green, APK artifact uploaded);
+> the CI was red before the sweep for pre-existing reasons the sweep
+> also fixed (missing imports, setter clashes, gesture-API misuse,
+> BOM/test-config and signing-config issues, never-green unit tests).
 
 ## Table of contents
 
