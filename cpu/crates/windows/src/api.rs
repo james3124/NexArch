@@ -3404,8 +3404,8 @@ impl Win32 {
             if let Some(address) = self
                 .native_modules
                 .iter()
-                .find(|m| m.base == module)
-                .and_then(|m| m.exports.get(ordinal - 1))
+                .filter(|m| m.base == module)
+                .find_map(|m| m.exports.get(ordinal - 1))
                 .map(|e| e.address)
             {
                 self.last_error = 0;
@@ -3418,24 +3418,26 @@ impl Win32 {
             Ok(name) => name,
             Err(e) => return self.map_error(e),
         };
-        let module_name = match self
+        // Several modules can share a base (fixed guest bases vs builtin
+        // stubs), so search every module registered at this base rather
+        // than only the first — a stub with empty exports must not shadow
+        // the real module's export table.
+        let candidate_names: Vec<String> = self
             .native_modules
             .iter()
-            .find(|m| m.base == module)
+            .filter(|m| m.base == module)
             .map(|m| m.name.clone())
-        {
-            Some(name) => name,
-            None => {
-                self.last_error = ERROR_INVALID_HANDLE;
-                return 0;
-            }
-        };
+            .collect();
+        if candidate_names.is_empty() {
+            self.last_error = ERROR_INVALID_HANDLE;
+            return 0;
+        }
         let export = normalize_export(&name);
         if let Some(address) = self
             .native_modules
             .iter()
-            .find(|m| m.base == module)
-            .and_then(|m| {
+            .filter(|m| m.base == module)
+            .find_map(|m| {
                 m.exports
                     .iter()
                     .find(|e| normalize_export(&e.name) == export)
@@ -3445,18 +3447,20 @@ impl Win32 {
             self.last_error = 0;
             return address;
         }
-        if let Some(api) = resolve(&module_name, &name) {
-            let address = self.next_proc_address;
-            self.next_proc_address = self.next_proc_address.saturating_add(8);
-            self.procedures.push(ProcEntry {
-                address,
-                module: module_name,
-                name,
-                api: Some(api),
-                thunk: None,
-            });
-            self.last_error = 0;
-            return address;
+        for module_name in candidate_names {
+            if let Some(api) = resolve(&module_name, &name) {
+                let address = self.next_proc_address;
+                self.next_proc_address = self.next_proc_address.saturating_add(8);
+                self.procedures.push(ProcEntry {
+                    address,
+                    module: module_name,
+                    name,
+                    api: Some(api),
+                    thunk: None,
+                });
+                self.last_error = 0;
+                return address;
+            }
         }
         self.last_error = ERROR_PROC_NOT_FOUND;
         0

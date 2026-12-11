@@ -998,9 +998,11 @@ pub const OPENGL32_MODULE: &str = "opengl32.dll";
 /// Guest module name for the canonical pixel-format/`SwapBuffers` exports.
 pub const GDI32_MODULE: &str = "gdi32.dll";
 /// Fixed guest base of the registered `opengl32.dll` module.
-pub const OPENGL32_BASE: u64 = 0x7005_0000;
+/// (Builtin stub bases occupy `0x7000_0000..=0x7016_0000`; dynamic module
+/// bases start at `0x7100_0000` — keep fixed bases clear of both ranges.)
+pub const OPENGL32_BASE: u64 = 0x7017_0000;
 /// Fixed guest base of the registered `gdi32.dll` module.
-pub const GDI32_BASE: u64 = 0x7006_0000;
+pub const GDI32_BASE: u64 = 0x7018_0000;
 /// First guest `HGLRC` handle handed out (monotonic, never reused).
 pub const FIRST_CONTEXT_HANDLE: u64 = 0x6700_0000;
 /// First synthetic DC handle handed out by `GetDC`.
