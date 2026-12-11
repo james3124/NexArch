@@ -80,6 +80,27 @@ An optional future path — direct GitHub API submission — would need
 v1 (Decisions D11/D12, §9). The payload format is identical either
 way, so it can be added later without changing reports.
 
+#### Why there is no token-free API path
+
+GitHub offers **no anonymous issue creation**: every API route to
+open an issue requires authentication. The honest options are:
+
+- **Browser session as the credential (path 1 above)** — the only
+  flow where no token ever touches the app. The user's existing
+  GitHub login in their browser authorizes the submission.
+- **OAuth device flow** (`github.com/login/device`) — the user
+  approves once with a short code and never pastes a PAT, but the
+  app still stores a rotating user token on-device. Approximates
+  one-tap in-app filing at the cost of token lifecycle machinery;
+  deferred, not v1.
+- **Maintainer-token relay** — rejected: a signing credential
+  shipped in or reachable from the APK is extractable, and a public
+  anonymous relay is a spam magnet with nowhere to host it.
+
+So "without requiring a token from GitHub" means path 1: delegate
+authentication to the browser. Any future in-app send reintroduces
+a credential by necessity, and then only as an explicit opt-in.
+
 ### 3.2 Dedupe before filing
 
 Bodies carry a machine key in the title, e.g.
@@ -358,7 +379,7 @@ with no `patch.dir`, behaviour is byte-identical to today
 
 | # | Decision | Rationale |
 |---|---|---|
-| D11 | Report filing is a browser/share handoff; no `INTERNET` permission, no stored GitHub token in v1 | Offline principle (D8); explicit user action per report; zero credential surface in the app |
+| D11 | Report filing is a browser/share handoff; no `INTERNET` permission, no stored GitHub token in v1. GitHub has no anonymous issue API, so token-free filing delegates auth to the user's browser session (§3.1) | Offline principle (D8); explicit user action per report; zero credential surface in the app |
 | D12 | Patch packs are signed **data** bundles (stubs/skips/quirks), never code | Android blocks loading native code from writable storage; the engine is native Rust; data hooks cover the common fix shapes honestly |
 | D13 | Compatibility events are aggregated per session by kind+key | One report per distinct gap, not per occurrence; keeps issues actionable |
 | D14 | `NexArch-compat-logs` is a temporary, issues-only repo; packs publish there as release assets | Keeps the main repo clean while the programme runs; archived at sunset (§7) with no Shell hard-dependency |
