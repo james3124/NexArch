@@ -54,7 +54,15 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            // Attach the signing config only when it is populated;
+            // an assigned-but-empty config makes packageRelease fail
+            // ("missing required property storeFile"), while no
+            // config at all ships the planned unsigned artifact
+            // (§18.5: unsigned until signing lands).
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile != null) {
+                signingConfig = releaseSigning
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
