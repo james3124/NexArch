@@ -19,7 +19,7 @@ class EngineDetectorTest {
         File(root, "lib/windows-x86_64").mkdirs()
         File(root, "lib/windows-x86_64/librenpython3.dll").createNewFile()
         File(root, "game").mkdirs()
-        repeat(3) { File(root, "game/script$i.rpyc").createNewFile() }
+        repeat(3) { n -> File(root, "game/script$n.rpyc").createNewFile() }
         val detection = EngineDetector.detect(root)
         assertEquals(EngineKind.RENPY, detection.kind)
         assertTrue(detection.confidence > 0.9f)
