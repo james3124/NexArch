@@ -1,7 +1,7 @@
 package dev.nexarch
 
-import android.app.ActivityLifecycleCallbacks
 import android.app.Application
+import android.app.Application.ActivityLifecycleCallbacks
 import android.os.Bundle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

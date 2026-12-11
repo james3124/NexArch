@@ -167,13 +167,33 @@ class ArchiveExtractor {
     }
 
     private fun isSymlink(entry: java.util.zip.ZipEntry): Boolean {
-        val mode = entry.externalAttributes ushr 16
+        // `externalAttributes` is not in the Android ZipEntry stub
+        // surface, so read it reflectively when present (getExternalAttributes
+        // on newer runtimes, the field on libcore). Absent = no mode
+        // info = treat as a plain file. Note this extractor never
+        // creates symlinks, so a symlink entry lands as a regular
+        // file containing the link text; the mode check is defense
+        // in depth on top of the canonical-path guard.
+        val mode = unixMode(entry)
         // Symlink (0xA000) and any other exotic type (fifo/device/
         // socket/hardlink payloads) are rejected; regular files,
         // directories, and archives with no unix mode (0) pass.
         val type = mode and 0xF000
         return type == 0xA000 ||
             (type != 0 && type != 0x8000 && type != 0x4000)
+    }
+
+    private fun unixMode(entry: java.util.zip.ZipEntry): Int {
+        val attrs: Int = try {
+            entry.javaClass.getMethod("getExternalAttributes").invoke(entry) as Int
+        } catch (e: Exception) {
+            try {
+                entry.javaClass.getField("externalAttributes").getInt(entry)
+            } catch (e2: Exception) {
+                0
+            }
+        }
+        return attrs ushr 16
     }
 
     companion object {

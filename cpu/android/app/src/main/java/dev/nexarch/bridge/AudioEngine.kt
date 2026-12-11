@@ -83,7 +83,7 @@ class AudioEngine(
     /** Master output volume 0..1 (settings §7.7 Audio group). */
     fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
-        track?.setVolume(clamped, clamped)
+        runCatching { track?.setVolume(clamped) }
     }
 
     /** Pause playback without tearing down (activity backgrounded). */

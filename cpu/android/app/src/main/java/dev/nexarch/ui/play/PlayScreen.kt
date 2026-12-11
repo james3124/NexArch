@@ -220,11 +220,6 @@ private fun PlaySession(
         }
     }
 
-    // Touch forwarding only while no overlay captures input (§12.4).
-    LaunchedEffect(menuOpen, editing) {
-        nexView.touchForwardingEnabled = !menuOpen && !editing
-    }
-
     val hudDefault by produceState(initialValue = false, container) {
         value = container.settings.current().hudDefault
     }
@@ -257,6 +252,10 @@ private fun PlaySession(
     }
     var menuOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
+    // Touch forwarding only while no overlay captures input (§12.4).
+    LaunchedEffect(menuOpen, editing) {
+        nexView.touchForwardingEnabled = !menuOpen && !editing
+    }
     val menuOpenNow by rememberUpdatedState(menuOpen)
     val editingNow by rememberUpdatedState(editing)
     LaunchedEffect(showPausedChip) {
