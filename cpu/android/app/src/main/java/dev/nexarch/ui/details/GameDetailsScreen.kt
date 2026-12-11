@@ -102,6 +102,9 @@ fun GameDetailsScreen(
                 ) {
                     Text("Play")
                 }
+                TextButton(onClick = { navController.navigate("profile/${current.id}") }) {
+                    Text("Edit profile")
+                }
                 TextButton(onClick = { navController.navigate("diagnostics") }) {
                     Text("Diagnostics")
                 }

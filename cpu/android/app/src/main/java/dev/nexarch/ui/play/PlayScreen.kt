@@ -38,6 +38,7 @@ import dev.nexarch.bridge.LogPump
 import dev.nexarch.bridge.NexBridge
 import dev.nexarch.bridge.SessionHandle
 import dev.nexarch.domain.model.Game
+import dev.nexarch.domain.session.GameProfile
 import dev.nexarch.domain.session.LaunchFactory
 import dev.nexarch.domain.session.ProfilePreset
 import dev.nexarch.ui.theme.Dimens
@@ -58,14 +59,17 @@ fun PlayScreen(container: AppContainer, gameId: String?) {
     val game by produceState<Game?>(initialValue = null, gameId) {
         value = gameId?.let { container.libraryRepository.game(it) }
     }
-    val params by produceState<Array<String>?>(initialValue = null, gameId) {
-        val loaded = gameId?.let { container.libraryRepository.game(it) }
-        value = loaded?.let { currentGame ->
-            val preset = ProfilePreset.entries.firstOrNull {
-                it.label.equals(currentGame.presetName, ignoreCase = true)
-            } ?: ProfilePreset.Medium
-            LaunchFactory.build(currentGame, preset).toWire()
-        } ?: emptyArray()
+    val profile by produceState<GameProfile?>(initialValue = null, game?.id) {
+        value = game?.let { container.libraryRepository.profileFor(it) }
+    }
+    val params by produceState<Array<String>?>(initialValue = null, gameId, profile) {
+        val currentGame = game
+        val currentProfile = profile
+        value = when {
+            gameId == null -> emptyArray()
+            currentGame == null || currentProfile == null -> null
+            else -> LaunchFactory.build(currentGame, currentProfile).toWire()
+        }
     }
 
     val currentParams = params
@@ -80,13 +84,19 @@ fun PlayScreen(container: AppContainer, gameId: String?) {
         PlaySession(
             container = container,
             game = game,
+            profile = profile,
             params = currentParams,
         )
     }
 }
 
 @Composable
-private fun PlaySession(container: AppContainer, game: Game?, params: Array<String>) {
+private fun PlaySession(
+    container: AppContainer,
+    game: Game?,
+    profile: GameProfile?,
+    params: Array<String>,
+) {
     val context = LocalContext.current
     val nexView = remember { NexView(context).apply { launchParams = params } }
     var launched by remember { mutableStateOf(false) }
@@ -184,6 +194,7 @@ private fun PlaySession(container: AppContainer, game: Game?, params: Array<Stri
                         errorText = null
                         nexView.onResumed()
                         audioEngine.start()
+                        audioEngine.setEnabled(profile?.audioEnabled ?: true)
                         startLogPump()
                         scope.launch {
                             delay(900)

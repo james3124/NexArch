@@ -40,6 +40,17 @@ data class SessionParams(
  */
 object LaunchFactory {
 
+    /** Full-profile overload (M3): preset, custom step budget,
+     *  resolution scale, args, and env all come from the profile. */
+    fun build(game: Game, profile: GameProfile): SessionParams =
+        build(
+            game = game,
+            preset = profile.preset,
+            args = profile.args,
+            env = profile.env,
+            resolutionScale = profile.resolutionScale,
+        ).copy(stepBudget = profile.stepBudget)
+
     fun build(
         game: Game,
         preset: ProfilePreset = ProfilePreset.Medium,

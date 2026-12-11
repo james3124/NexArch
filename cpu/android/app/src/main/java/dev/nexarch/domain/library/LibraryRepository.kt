@@ -1,6 +1,7 @@
 package dev.nexarch.domain.library
 
 import dev.nexarch.domain.model.Game
+import dev.nexarch.domain.session.GameProfile
 import kotlinx.coroutines.flow.Flow
 import java.io.File
 
@@ -43,4 +44,10 @@ interface LibraryRepository {
 
     /** Re-stat every folder/exe and update MISSING/BROKEN states. */
     suspend fun refreshStates()
+
+    /** Per-game profile from the sidecar (defaults when absent). */
+    suspend fun profileFor(game: Game): GameProfile
+
+    /** Persist a per-game profile to the sidecar (atomic write). */
+    suspend fun saveProfile(game: Game, profile: GameProfile)
 }

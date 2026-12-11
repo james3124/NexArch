@@ -5,16 +5,23 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.nexarch.domain.session.InputMode
+import dev.nexarch.domain.session.ProfilePreset
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "shell_settings")
 
 /**
- * Global Shell preferences (plan §15.1). M1 carries the two keys
- * the skeleton needs (onboarding + storage grant cache); the full
- * catalogue lands with the settings milestone (M3).
+ * Global Shell preferences (plan §15.1), DataStore-backed.
+ * [settings] is the clamped snapshot; [update] is the single
+ * write path used by the settings screens.
  */
 class SettingsRepository(context: Context) {
     private val store = context.applicationContext.dataStore
@@ -24,6 +31,63 @@ class SettingsRepository(context: Context) {
 
     val storageAccessGranted: Flow<Boolean> =
         store.data.map { it[KEY_STORAGE_GRANTED] ?: false }
+
+    val settings: Flow<Settings> = store.data.map { prefs ->
+        Settings(
+            defaultPreset = prefs[KEY_DEFAULT_PRESET]?.let { name ->
+                runCatching { ProfilePreset.valueOf(name) }.getOrDefault(ProfilePreset.Medium)
+            } ?: ProfilePreset.Medium,
+            defaultStepBudget = prefs[KEY_DEFAULT_STEP_BUDGET] ?: 60_000,
+            resolutionScale = prefs[KEY_RESOLUTION_SCALE] ?: 1.0f,
+            inputModeDefault = prefs[KEY_INPUT_MODE]?.let { name ->
+                runCatching { InputMode.valueOf(name) }.getOrDefault(InputMode.Direct)
+            } ?: InputMode.Direct,
+            gamepadEnabled = prefs[KEY_GAMEPAD_ENABLED] ?: true,
+            audioEnabled = prefs[KEY_AUDIO_ENABLED] ?: true,
+            audioLatencyClass = prefs[KEY_AUDIO_LATENCY]?.let { name ->
+                runCatching { LatencyClass.valueOf(name) }.getOrDefault(LatencyClass.Balanced)
+            } ?: LatencyClass.Balanced,
+            hudDefault = prefs[KEY_HUD_DEFAULT] ?: false,
+            hudRefreshMs = prefs[KEY_HUD_REFRESH_MS] ?: 250,
+            logLevel = prefs[KEY_LOG_LEVEL]?.let { name ->
+                runCatching { LogLevel.valueOf(name) }.getOrDefault(LogLevel.Info)
+            } ?: LogLevel.Info,
+            logKeepDays = prefs[KEY_LOG_KEEP_DAYS] ?: 30,
+            allowRotationInPlay = prefs[KEY_ALLOW_ROTATION] ?: false,
+            keepScreenOn = prefs[KEY_KEEP_SCREEN_ON] ?: true,
+            envOverrides = prefs[KEY_ENV_OVERRIDES].orEmpty().mapNotNull { entry ->
+                val parts = entry.split("=", limit = 2)
+                if (parts.size == 2 && parts[0].isNotBlank()) parts[0] to parts[1] else null
+            }.toMap(),
+            checkLibraryOnLaunch = prefs[KEY_CHECK_LIBRARY] ?: true,
+            autoCoverFromFirstFrame = prefs[KEY_AUTO_COVER] ?: true,
+        ).sanitized()
+    }
+
+    suspend fun current(): Settings = settings.first()
+
+    suspend fun update(transform: (Settings) -> Settings) {
+        val next = transform(current()).sanitized()
+        store.edit { prefs ->
+            prefs[KEY_DEFAULT_PRESET] = next.defaultPreset.name
+            prefs[KEY_DEFAULT_STEP_BUDGET] = next.defaultStepBudget
+            prefs[KEY_RESOLUTION_SCALE] = next.resolutionScale
+            prefs[KEY_INPUT_MODE] = next.inputModeDefault.name
+            prefs[KEY_GAMEPAD_ENABLED] = next.gamepadEnabled
+            prefs[KEY_AUDIO_ENABLED] = next.audioEnabled
+            prefs[KEY_AUDIO_LATENCY] = next.audioLatencyClass.name
+            prefs[KEY_HUD_DEFAULT] = next.hudDefault
+            prefs[KEY_HUD_REFRESH_MS] = next.hudRefreshMs
+            prefs[KEY_LOG_LEVEL] = next.logLevel.name
+            prefs[KEY_LOG_KEEP_DAYS] = next.logKeepDays
+            prefs[KEY_ALLOW_ROTATION] = next.allowRotationInPlay
+            prefs[KEY_KEEP_SCREEN_ON] = next.keepScreenOn
+            prefs[KEY_ENV_OVERRIDES] =
+                next.envOverrides.entries.map { "${it.key}=${it.value}" }.toSet()
+            prefs[KEY_CHECK_LIBRARY] = next.checkLibraryOnLaunch
+            prefs[KEY_AUTO_COVER] = next.autoCoverFromFirstFrame
+        }
+    }
 
     suspend fun setOnboardingDone(done: Boolean) {
         store.edit { it[KEY_ONBOARDING_DONE] = done }
@@ -36,5 +100,21 @@ class SettingsRepository(context: Context) {
     companion object {
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         private val KEY_STORAGE_GRANTED = booleanPreferencesKey("storage_access_granted")
+        private val KEY_DEFAULT_PRESET = stringPreferencesKey("default_profile_preset")
+        private val KEY_DEFAULT_STEP_BUDGET = intPreferencesKey("default_step_budget")
+        private val KEY_RESOLUTION_SCALE = floatPreferencesKey("resolution_scale")
+        private val KEY_INPUT_MODE = stringPreferencesKey("input_mode_default")
+        private val KEY_GAMEPAD_ENABLED = booleanPreferencesKey("gamepad_enabled")
+        private val KEY_AUDIO_ENABLED = booleanPreferencesKey("audio_enabled")
+        private val KEY_AUDIO_LATENCY = stringPreferencesKey("audio_latency_class")
+        private val KEY_HUD_DEFAULT = booleanPreferencesKey("hud_default")
+        private val KEY_HUD_REFRESH_MS = intPreferencesKey("hud_refresh_ms")
+        private val KEY_LOG_LEVEL = stringPreferencesKey("log_level")
+        private val KEY_LOG_KEEP_DAYS = intPreferencesKey("log_keep_days")
+        private val KEY_ALLOW_ROTATION = booleanPreferencesKey("allow_rotation_in_play")
+        private val KEY_KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        private val KEY_ENV_OVERRIDES = stringSetPreferencesKey("env_overrides")
+        private val KEY_CHECK_LIBRARY = booleanPreferencesKey("check_library_on_launch")
+        private val KEY_AUTO_COVER = booleanPreferencesKey("auto_cover_from_first_frame")
     }
 }

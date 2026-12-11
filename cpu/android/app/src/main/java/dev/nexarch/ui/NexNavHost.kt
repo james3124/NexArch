@@ -31,6 +31,8 @@ import dev.nexarch.ui.import.ImportWizardScreen
 import dev.nexarch.ui.library.LibraryScreen
 import dev.nexarch.ui.onboarding.OnboardingScreen
 import dev.nexarch.ui.play.PlayScreen
+import dev.nexarch.ui.settings.ProfileEditorScreen
+import dev.nexarch.ui.settings.SettingsScreen
 import dev.nexarch.ui.theme.Dimens
 
 /**
@@ -93,7 +95,16 @@ fun NexNavHost() {
         ) { entry ->
             PlayScreen(container, entry.arguments?.getString("gameId"))
         }
-        composable("settings") { SettingsStubScreen(navController) }
+        composable("settings") {
+            SettingsScreen(container.settings) { navController.popBackStack() }
+        }
+        composable("profile/{target}") { entry ->
+            ProfileEditorScreen(
+                container = container,
+                target = entry.arguments?.getString("target").orEmpty(),
+                navController = navController,
+            )
+        }
         composable(
             route = "browse?pick={pick}",
             arguments = listOf(
@@ -141,25 +152,3 @@ private fun DiagnosticsStubScreen(navController: NavController) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsStubScreen(navController: NavController) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.settings_title)) },
-                navigationIcon = {
-                    TextButton(onClick = { navController.popBackStack() }) { Text("←") }
-                },
-            )
-        },
-    ) { padding ->
-        Text(
-            text = stringResource(R.string.settings_stub),
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier
-                .padding(padding)
-                .padding(Dimens.screenPadding),
-        )
-    }
-}

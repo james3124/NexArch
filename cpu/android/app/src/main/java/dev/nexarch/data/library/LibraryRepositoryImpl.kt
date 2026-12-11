@@ -3,10 +3,12 @@ package dev.nexarch.data.library
 import dev.nexarch.data.db.GameDao
 import dev.nexarch.data.db.toDomain
 import dev.nexarch.data.db.toEntity
+import dev.nexarch.data.files.GameProfileStore
 import dev.nexarch.domain.library.GameSort
 import dev.nexarch.domain.library.LibraryRepository
 import dev.nexarch.domain.model.Game
 import dev.nexarch.domain.model.GameState
+import dev.nexarch.domain.session.GameProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -24,6 +26,7 @@ import java.util.UUID
  */
 class LibraryRepositoryImpl(
     private val dao: GameDao,
+    private val profileStore: GameProfileStore = GameProfileStore(),
 ) : LibraryRepository {
 
     override fun observeGames(sort: GameSort): Flow<List<Game>> =
@@ -93,6 +96,21 @@ class LibraryRepositoryImpl(
     }
 
     override suspend fun remove(gameId: String) = dao.delete(gameId)
+
+    override suspend fun profileFor(game: Game): GameProfile =
+        withContext(Dispatchers.IO) {
+            profileStore.read(File(game.folderPath), game.engineKind)
+        }
+
+    override suspend fun saveProfile(game: Game, profile: GameProfile) {
+        withContext(Dispatchers.IO) {
+            profileStore.write(File(game.folderPath), profile)
+            // Keep the row's preset label in sync for library display.
+            dao.byId(game.id)?.let { entity ->
+                dao.upsert(entity.copy(presetName = profile.preset.label))
+            }
+        }
+    }
 
     override suspend fun refreshStates() {
         withContext(Dispatchers.IO) {
