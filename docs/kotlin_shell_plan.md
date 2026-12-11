@@ -172,7 +172,7 @@ the items marked as debt.
 | Manifest | `AndroidManifest.xml` | Single activity `dev.nexarch.NexActivity`, fullscreen material theme, landscape-locked, `configChanges` handled manually. No permissions declared. Vulkan feature optional. |
 | CI | `.github/workflows/ci.yml` android job | Installs NDK 27.2 + cargo-ndk, `cargo ndk build --release`, then `./gradlew assembleDebug`. Depends on the rust job. |
 
-### 2.2 Known gaps against the product definition
+### 2.2 Current limitations of the prototype (replaced by this plan)
 
 1. **No library.** The game list is a hardcoded `listOf(Game(...))`
    in `NexActivity`. There is no persistence, no import, no file
@@ -211,25 +211,6 @@ the items marked as debt.
 - The profile concept (steps-per-frame budgets 20k/60k/120k) — becomes
   the per-game profile system in Sections 7.7 and 15.
 - The `cargoNdk` Exec-task pattern — extended, not replaced.
-
-### 2.4 Gap closure map (requirements, not observations)
-
-Each gap from Section 2.2 is a requirement. The plan is complete only
-when every row below is implemented by the section and milestone it
-names; Section 20 turns each row into acceptance criteria. There are
-no residual gaps after these sections: anything not covered is out
-of scope by explicit decision (Section 22), never by omission.
-
-| # | Gap (Section 2.2) | Closed by | Milestone |
-|---|---|---|---|
-| 1 | **No library** — hardcoded `listOf(Game(...))`, no persistence/import/file access | §7.1 library screen over a Room-backed repository (§10); §8 import registers games in place (folder scan / single exe / archive extraction beside the archive) with engine detection (§8.3) and metadata (§8.8); §9 file explorer can also create entries from any folder containing an `.exe` | M1 (library+DB), M2 (import) |
-| 2 | **No game loading parameter** — `nativeCreate(surface, w, h, hz)` passes no exe path, working directory, sandbox root, or arguments | §11.2–11.3: extended JNI contract. `nativeCreate` gains a `SessionParams` bundle (exe absolute path, working directory, sandbox root = residing folder, argument list, environment overrides, profile snapshot); §4.3 `LaunchFactory` is the single Kotlin-side composer; §7.5 play screen passes it through `SessionHandle` | M2 |
-| 3 | **No UI toolkit structure** — raw Views, overlay menu, landscape-locked | §3.3 single-activity Compose host; §3.4 NavHost graph; §3.5 ViewModel/StateFlow; §6 design system; §7 screen specs. `NexView` survives as the play destination's surface host. Portrait library, landscape play, rotation-safe state | M0 (host/theme/nav skeleton), M1–M4 (screens) |
-| 4 | **No settings storage** — profile is a spinner position, nothing persists | §15 settings catalogue (every key, type, default, range, persistence); `data/settings/SettingsRepository` on DataStore (§4.4); per-game profiles in `GameProfile` + sidecar `profile.json` (§10.3); §7.7 settings/profile-editor screens | M3 (presets interim in M0) |
-| 5 | **No permissions story** — no read/media/SAF/all-files decision | §14: in-place playback needs real filesystem paths, so **all-files access** (`MANAGE_EXTERNAL_STORAGE`) is the primary grant, requested through onboarding (§7.9) with a plain-language rationale; SAF picker is used to *discover* folders and convert tree URIs to real paths; degraded mode (app-private files only) when the grant is refused | M1 |
-| 6 | **Audio plumbed, not wired** — `nativeReadAudio` exists, no consumer | §13: `AudioEngine` owns an `AudioTrack` stream, drains the bridge ring on its own thread, counts underruns into telemetry, honours mute/background policy; §11.2 adds `nativeSetAudioEnabled`/`nativeAudioStats` | M2 |
-| 7 | **Namespace drift** — `applicationId = dev.cpugfx` vs live `dev.nexarch` | §18.1: build-time cleanup in Phase 0 — `namespace`/`applicationId` become `dev.nexarch`, `dev.cpugfx` sources and `crates/gfx-android` deleted, `cargoNdk` builds `nexarch-android-bridge` only | M0 |
-| 8 | **No diagnostics surface** — engine failures are silent | §16: bridge log ring buffer → `DiagnosticsStore` (rotated per-game logs, session history rows §10.2, presented verdict, exit codes); §7.8 diagnostics screen + log viewer + export bundle; HUD telemetry (§7.5) during play | M4 (basic log tail in M2) |
 
 ---
 
@@ -953,7 +934,7 @@ will appear here."
 ### 7.9 Onboarding (first run)
 
 **Purpose:** reach a playing game without documentation; also the
-permissions primer (gap #5).
+permissions primer (Section 14).
 
 **Pages (3, swipeable, skippable):**
 
@@ -1246,8 +1227,8 @@ never crash.
 
 ## 11. Session host and the JNI contract
 
-This section closes gap #2 (no loading parameters) and specifies
-everything Kotlin may ask the engine to do. `NexView`'s existing
+This section specifies the loading parameters the current bridge
+lacks, and everything Kotlin may ask the engine to do. `NexView`'s existing
 shape (surface-owned session token, Choreographer frame loop,
 touch forwarding codes) is retained; the contract grows around it.
 
@@ -1429,7 +1410,7 @@ lifecycle) rather than running in a tile smaller than 480p.
 
 ## 13. Audio path
 
-Closes gap #6: `nativeReadAudio` exists today with no Kotlin
+The bridge's `nativeReadAudio` exists today with no Kotlin
 consumer; this section wires it.
 
 ### 13.1 `AudioEngine` design
@@ -1480,7 +1461,7 @@ the reference device.
 
 ## 14. Storage permissions and Android version behaviour
 
-Closes gap #5. The in-place playback model decides this section:
+The in-place playback model decides this section:
 the engine needs **real filesystem paths** with fast random access
 (the Rust bridge opens game files with `std::fs`; routing every
 open through SAF `content://` IPC would be slow and would require a
@@ -1586,7 +1567,7 @@ folders themselves vanish).
 
 ## 15. Settings catalogue
 
-Closes gap #4. Every persisted key in the Shell, exhaustively.
+Every persisted key in the Shell, exhaustively.
 Storage: global keys in DataStore (`SettingsRepository`, §4.4);
 per-game keys in sidecar `profile.json` (§10.3) seeded from the
 matching global defaults at registration. "Bridge" column names the
@@ -1652,7 +1633,7 @@ derived from engine kind at registration (`ProfilePresets`, §4.3):
 
 ## 16. Diagnostics, logging, and crash reporting
 
-Closes gap #8. Principle: a failed game must explain itself inside
+Principle: a failed game must explain itself inside
 the app, in the user's language, with evidence attached.
 
 ### 16.1 Signal sources
@@ -1782,7 +1763,8 @@ and `FLAG_KEEP_SCREEN_ON` (§5.5) is the play-time mechanism.
 
 ## 18. Build, packaging, and CI
 
-Closes gap #7 and defines how the Shell is built and shipped.
+Defines how the Shell is built and shipped, including the Phase-0
+namespace cleanup (§18.1).
 
 ### 18.1 Phase-0 build cleanup (namespace drift fix)
 
@@ -1918,19 +1900,19 @@ The Shell's testing mirrors that rule.
 
 ### 19.1 JVM unit tests (`src/test`, run by `testDebugUnitTest` in CI)
 
-| Test file | Covers | Gap |
+| Test file | Covers | Implements |
 |---|---|---|
-| `PeInspectorTest` | synthetic PE32/PE32+ fixtures (x86/x64, version strings present/absent, truncated headers) | #1 |
-| `EngineDetectorTest` | Ren'Py/Cocos/Unity fixture trees (in-memory file lists) | #1 |
-| `ImportPlannerTest` | exe ranking, ambiguous roots, dedupe-key computation inputs, `ImportProblem` mapping | #1 |
-| `LaunchFactoryTest` | `%EXE%`/`%DIR%` expansion, args/env assembly, sandbox=workdir rule | #2 |
-| `ProfilePresetsTest` | preset budgets, per-engine defaults, clamping (§15.3) | #4 |
-| `SettingsRepositoryTest` | DataStore round-trip, out-of-range clamping, defaults migration | #4 |
-| `GameDaoTest` (Robolectric) | CRUD, search, state transitions, session-row reconciliation (§5.3) | #1, #8 |
-| `ArchiveExtractorTest` | zip-slip rejection, staging+rename atomicity, cancel cleanup, pre-existing-dest refusal | #1 |
-| `RelocateEngineTest` | hash-verify failure keeps original linked | #1 |
-| `LibraryViewModelTest` | StateFlow emissions for empty/populated/search states | #3 |
-| `PathsTest` | SAF tree/document URI → real path mapping incl. SD UUID volumes, degraded-mode branches | #5 |
+| `PeInspectorTest` | synthetic PE32/PE32+ fixtures (x86/x64, version strings present/absent, truncated headers) | §8.3 |
+| `EngineDetectorTest` | Ren'Py/Cocos/Unity fixture trees (in-memory file lists) | §8.3 |
+| `ImportPlannerTest` | exe ranking, ambiguous roots, dedupe-key computation inputs, `ImportProblem` mapping | §8.2 |
+| `LaunchFactoryTest` | `%EXE%`/`%DIR%` expansion, args/env assembly, sandbox=workdir rule | §11.3 |
+| `ProfilePresetsTest` | preset budgets, per-engine defaults, clamping (§15.3) | §15.2 |
+| `SettingsRepositoryTest` | DataStore round-trip, out-of-range clamping, defaults migration | §15 |
+| `GameDaoTest` (Robolectric) | CRUD, search, state transitions, session-row reconciliation (§5.3) | §10, §16 |
+| `ArchiveExtractorTest` | zip-slip rejection, staging+rename atomicity, cancel cleanup, pre-existing-dest refusal | §8.5 |
+| `RelocateEngineTest` | hash-verify failure keeps original linked | §8.7 |
+| `LibraryViewModelTest` | StateFlow emissions for empty/populated/search states | §7.1 |
+| `PathsTest` | SAF tree/document URI → real path mapping incl. SD UUID volumes, degraded-mode branches | §14.3 |
 
 ### 19.2 UI tests (Compose, Robolectric + instrumented subset)
 
@@ -1982,7 +1964,7 @@ to the device under `/storage/emulated/0/Games/`:
 Sequencing only — every milestone's items are fully specified in
 the sections named; nothing is "to be designed later".
 
-### M0 — Scaffold and hygiene (gaps #7, #3-skeleton)
+### M0 — Scaffold and hygiene (§18.1, §3.3)
 
 - [ ] §18.1 build cleanup: namespace/applicationId `dev.nexarch`;
       delete `dev.cpugfx` Kotlin + `gfx-android` from the Android
@@ -1999,7 +1981,7 @@ the sections named; nothing is "to be designed later".
   `NexActivity.kt` deleted with parity checklist signed off in the
   PR description (surface, immersive, keep-screen-on, touch codes).
 
-### M1 — Library, storage, permissions (gaps #1 (thin), #5, #3)
+### M1 — Library, storage, permissions (§7.1, §10, §14)
 
 - [ ] Room DB + repositories (§10.1) behind `LibraryRepository`.
 - [ ] Library screen (§7.1) + details screen (§7.2) over real data.
@@ -2011,7 +1993,7 @@ the sections named; nothing is "to be designed later".
   persists across process death; browser lists real storage paths;
   §7.2 Missing state reachable by renaming a folder.
 
-### M2 — Import pipeline and first play (gaps #1, #2, #6; #8-basic)
+### M2 — Import pipeline and first play (§8, §11, §13, §16)
 
 - [ ] Full planner/detector/inspector (§8.2–8.4), import wizard
       (§7.3), `ImportService` + in-place extraction (§8.5, §17).
@@ -2026,7 +2008,7 @@ the sections named; nothing is "to be designed later".
   a deliberately broken exe (text file renamed `.exe`) yields the
   titled load-failure card, not a black screen.
 
-### M3 — Settings and profiles (gap #4)
+### M3 — Settings and profiles (§15)
 
 - [ ] DataStore + full §15.1 catalogue; §15.2 sidecars;
       settings + profile-editor screens (§7.7); live step-budget
@@ -2035,7 +2017,7 @@ the sections named; nothing is "to be designed later".
   per-game profile intact (automated §19.1 SettingsRepositoryTest
   + manual check); hand-corrupted `profile.json` clamps, app lives.
 
-### M4 — Diagnostics (gap #8)
+### M4 — Diagnostics (§16)
 
 - [ ] Session history + viewer + export (§7.8, §16.4); HUD (§7.5);
       watchdog verdicts (§16.3); crash marker + tombstone (§16.5);
@@ -2044,7 +2026,7 @@ the sections named; nothing is "to be designed later".
   watchdog card; export zip opens on desktop with expected contents;
   §19.4 step 5 passes.
 
-### M5 — Input completion (#2-adjacent, §12, §7.6)
+### M5 — Input completion (§12, §7.6)
 
 - [ ] Relative-drag mode tuning (§12.1), touch-controls editor
       (§7.6, layouts in sidecar), gamepad `nativeGamepad` (§12.2),
@@ -2053,7 +2035,7 @@ the sections named; nothing is "to be designed later".
   (save file appears in residing folder); USB pad drives the Unity
   fixture's menus; editor layout persists per game across restarts.
 
-### M6 — Release hardening (#7-packaging, §18.4)
+### M6 — Release hardening (§18.4)
 
 - [ ] R8 + signing + 16 KB alignment verification; CI release job
       (§18.5); performance gates (§19.5); accessibility audit (§6.6).
@@ -2219,18 +2201,18 @@ crash-marker recovery links.
 | **Re-link** | Re-pointing a `Missing` entry at a moved folder (§8.9) |
 | **Relocate** | Optional explicit copy-move of a game folder with hash verification (§8.7) — the only copy path |
 
-### A.6 Gap closure checklist (final)
+### A.6 Implementation checklist (final)
 
-| # | Gap | Implemented in | Verified by |
+| # | Capability | Implemented in | Verified by |
 |---|---|---|---|
-| 1 | No library | §7.1, §7.2, §8, §9, §10 | §19.1 planner/detector/DAO tests; §19.4 script |
-| 2 | No game loading parameter | §11.2, §11.3, §4.3 `LaunchFactory` | §19.1 `LaunchFactoryTest`; §19.3 bridge smoke |
-| 3 | No UI toolkit structure | §3.3–3.5, §5, §6, §7 | §19.2 UI tests; M0 acceptance |
-| 4 | No settings storage | §15, §10.3 sidecars | §19.1 settings tests; M3 acceptance |
-| 5 | No permissions story | §14, §7.9 | §19.1 `PathsTest`; API 30/35 emulator checks (M1) |
-| 6 | Audio not wired | §13, §11.2 audio natives | §19.3 `AudioEngineTest` |
-| 7 | Namespace drift | §18.1, §18.3–18.5 | CI android job green (M0); `ReleaseSmokeTest` (M6) |
-| 8 | No diagnostics surface | §16, §7.8, §7.5 HUD | §19.4 steps 2–5; M4 acceptance |
+| 1 | Persistent game library (Room) + in-place import | §7.1, §7.2, §8, §9, §10 | §19.1 planner/detector/DAO tests; §19.4 script |
+| 2 | Session loading parameters (`SessionParams`) | §11.2, §11.3, §4.3 `LaunchFactory` | §19.1 `LaunchFactoryTest`; §19.3 bridge smoke |
+| 3 | Compose UI structure + navigation | §3.3–3.5, §5, §6, §7 | §19.2 UI tests; M0 acceptance |
+| 4 | Persisted settings + per-game profiles | §15, §10.3 sidecars | §19.1 settings tests; M3 acceptance |
+| 5 | Storage permissions model | §14, §7.9 | §19.1 `PathsTest`; API 30/35 emulator checks (M1) |
+| 6 | Audio playback consumer (`AudioEngine`) | §13, §11.2 audio natives | §19.3 `AudioEngineTest` |
+| 7 | Unified `dev.nexarch` namespace | §18.1, §18.3–18.5 | CI android job green (M0); `ReleaseSmokeTest` (M6) |
+| 8 | Diagnostics, logging, and export | §16, §7.8, §7.5 HUD | §19.4 steps 2–5; M4 acceptance |
 
 ### A.7 Appendix F — Reference code skeletons (normative shapes)
 
