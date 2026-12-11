@@ -22,5 +22,5 @@
     <string name="onboarding_not_now">Not now</string>
     <string name="onboarding_first_title">Add your first game</string>
     <string name="onboarding_choose_folder">Choose a game folder</string>
-    <string name="onboarding_later">I'll add one later</string>
+    <string name="onboarding_later">I\'ll add one later</string>
 </resources>
