@@ -1,0 +1,31 @@
+package dev.nexarch.domain.library
+
+import dev.nexarch.domain.model.Game
+import kotlinx.coroutines.flow.Flow
+import java.io.File
+
+enum class GameSort { LAST_PLAYED, TITLE, SIZE, RECENTLY_ADDED }
+
+/**
+ * Library persistence contract (plan §4.3, §10). Implemented by
+ * `data/library/LibraryRepositoryImpl` over Room.
+ */
+interface LibraryRepository {
+    fun observeGames(sort: GameSort): Flow<List<Game>>
+
+    suspend fun game(id: String): Game?
+
+    /**
+     * Thin registration (M1): scan-lite the folder for an
+     * executable, hash it for dedupe identity, persist the row and
+     * create the `.nexarch/` sidecar. Full detection/planning
+     * arrives with the import wizard in M2.
+     */
+    suspend fun registerFolder(folder: File, treeUri: String? = null): Game
+
+    /** Unregister only; game files and sidecar stay on disk. */
+    suspend fun remove(gameId: String)
+
+    /** Re-stat every folder/exe and update MISSING/BROKEN states. */
+    suspend fun refreshStates()
+}
