@@ -44,7 +44,11 @@ all = "warn"
 pedantic = "warn"
 
 [profile.release]
-panic = "abort"
+# unwind (was: abort): the Android JNI entry points wrap calls in
+# catch_unwind to convert panics into error codes/cards. With
+# panic=abort those wrappers were dead code in release builds and
+# any panic aborted the host process (bug-hunt #3, 2026-12-12).
+panic = "unwind"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"

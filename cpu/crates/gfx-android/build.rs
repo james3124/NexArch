@@ -11,6 +11,7 @@
 //! API 26+ device (the app's minSdk is 26).
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=CARGO_NDK_SYSROOT_PATH");
     println!("cargo:rerun-if-env-changed=ANDROID_NDK_HOME");
     println!("cargo:rerun-if-env-changed=ANDROID_NDK_ROOT");
     println!("cargo:rerun-if-env-changed=NDK_HOME");
@@ -21,6 +22,17 @@ fn main() {
         return;
     }
     println!("cargo:rustc-link-lib=nativewindow");
+
+    // cargo-ndk exports the sysroot it resolved (CARGO_NDK_SYSROOT_PATH)
+    // but not ANDROID_NDK_HOME; probe it first, then the usual vars.
+    if let Ok(sysroot) = std::env::var("CARGO_NDK_SYSROOT_PATH") {
+        let stub_dir =
+            std::path::Path::new(&sysroot).join("usr/lib/aarch64-linux-android/26");
+        if stub_dir.join("libnativewindow.so").is_file() {
+            println!("cargo:rustc-link-search=native={}", stub_dir.display());
+            return;
+        }
+    }
 
     let ndk = std::env::var("ANDROID_NDK_HOME")
         .or_else(|_| std::env::var("ANDROID_NDK_ROOT"))

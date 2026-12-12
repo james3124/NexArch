@@ -44,6 +44,10 @@ const ERR_BAD_PARAMS: i32 = 2;
 const ERR_SURFACE_INVALID: i32 = 3;
 const ERR_GUEST_EXITED_EARLY: i32 = 4;
 const ERR_INTERNAL: i32 = 5;
+/// Consecutive frame errors tolerated before the render loop gives
+/// up (bug-hunt #2: transient surface errors must not zombie the
+/// session, sustained ones must not spin forever).
+const MAX_CONSECUTIVE_FRAME_ERRORS: u32 = 120;
 
 #[derive(Debug, Default)]
 struct Control {
@@ -557,6 +561,7 @@ fn render_loop(
     let mut events = Vec::with_capacity(64);
     let mut applied_profile = -1;
     let mut applied_budget: u64 = 0;
+    let mut consecutive_frame_errors: u32 = 0;
     while shared.wait_frame() {
         let requested = PROFILE_CODE.load(Ordering::Acquire);
         if requested != applied_profile {
@@ -620,8 +625,19 @@ fn render_loop(
                 .surface_mut()
                 .arm_capture_snapshot();
         }
-        match session.frame() {
-            Ok(_) => {
+        // Frame errors must not silently kill the render thread
+        // (zombie session: Kotlin holds a token, telemetry frozen at
+        // zero, no error anywhere). Count consecutive failures, log
+        // into the drained ring, back off, and only give up after a
+        // sustained run — transient lock/geometry rejections while
+        // the window configures recover on later frames. Panics are
+        // caught the same way (requires panic=unwind, see Cargo.toml).
+        let frame_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            session.frame()
+        }));
+        match frame_outcome {
+            Ok(Ok(_)) => {
+                consecutive_frame_errors = 0;
                 let core = session.session();
                 let mut telemetry = lock(&shared.telemetry);
                 telemetry.steps = core.steps;
@@ -629,7 +645,33 @@ fn render_loop(
                 telemetry.frames += 1;
                 telemetry.exit_code = core.process_exit_code.map(|c| c as i32);
             }
-            Err(_) => break,
+            Ok(Err(e)) => {
+                consecutive_frame_errors += 1;
+                LAST_ERROR.store(ERR_INTERNAL, Ordering::Release);
+                lock(&shared.log_buffer).push_str(&format!(
+                    "[nexarch] frame error #{consecutive_frame_errors}: {e:?}\n"
+                ));
+                if consecutive_frame_errors >= MAX_CONSECUTIVE_FRAME_ERRORS {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            Err(payload) => {
+                consecutive_frame_errors += 1;
+                LAST_ERROR.store(ERR_INTERNAL, Ordering::Release);
+                let detail = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".to_owned());
+                lock(&shared.log_buffer).push_str(&format!(
+                    "[nexarch] frame panic #{consecutive_frame_errors}: {detail}\n"
+                ));
+                if consecutive_frame_errors >= MAX_CONSECUTIVE_FRAME_ERRORS {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
         }
         shared.sync_logs(&session);
         if capture_generation != 0 {

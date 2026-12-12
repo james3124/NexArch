@@ -65,15 +65,21 @@ impl ARect {
 pub const WINDOW_FORMAT_RGBA_8888: i32 = 1;
 pub const WINDOW_FORMAT_RGB_565: i32 = 4;
 
-// ANativeWindow_* live in libnativewindow.so. Direct linking is
-// required: with no DT_NEEDED entry, dlopen fails at loadLibrary
-// time (RTLD_NOW, "cannot locate symbol ANativeWindow_fromSurface",
-// crash tombstone 2026-12-12), and runtime dlopen("libnativewindow.so")
-// from the app namespace also fails (device-verified code 5,
-// 2026-12-12). The NDK stub exists only at API 26+ while cargo-ndk
-// defaults to API 21 sysroots, so build.rs adds the API-26 sysroot
-// stub directory to the link search path. Do not remove either.
-#[link(name = "nativewindow")]
+// ANativeWindow_* split across two libraries (device-verified
+// 2026-12-12 against /system/lib64 dynsyms on the Infinix X6525):
+// ANativeWindow_fromSurface is in libandroid.so (@@LIBANDROID — it
+// needs the JNIEnv/Surface JNI, which LLNDK libnativewindow cannot
+// depend on); the other six are in libnativewindow.so
+// (@@LIBNATIVEWINDOW). Direct linking of BOTH is required: with no
+// DT_NEEDED entries, dlopen fails at loadLibrary time (RTLD_NOW,
+// "cannot locate symbol ANativeWindow_fromSurface", crash tombstone
+// 2026-12-12), and dlsym-ing fromSurface from libnativewindow also
+// fails (device code 5). The libnativewindow NDK stub exists only
+// at API 26+ while cargo-ndk defaults to API 21 sysroots, so
+// build.rs adds the API-26 sysroot stub directory to the link
+// search path (CI also builds with cargo-ndk -P 26). libandroid's
+// stub exists since API 9. Do not remove either link.
+#[link(name = "android")]
 unsafe extern "C" {
     /// `ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject)`
     ///
@@ -82,7 +88,10 @@ unsafe extern "C" {
         env: *mut jni::sys::JNIEnv,
         surface: jni::sys::jobject,
     ) -> *mut ANativeWindow;
+}
 
+#[link(name = "nativewindow")]
+unsafe extern "C" {
     pub fn ANativeWindow_release(window: *mut ANativeWindow);
 
     pub fn ANativeWindow_getWidth(window: *mut ANativeWindow) -> i32;

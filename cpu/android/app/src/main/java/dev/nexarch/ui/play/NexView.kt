@@ -22,6 +22,10 @@ import dev.nexarch.bridge.NexBridge
 class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     Choreographer.FrameCallback {
 
+    private companion object {
+        const val MAX_CREATE_RETRIES = 12
+    }
+
     /** Wire-format launch parameters (plan Appendix A.1), handed to
      *  `nativeCreate`. Must be set before the surface attaches. */
     var launchParams: Array<String> = emptyArray()
@@ -45,6 +49,32 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private var heightPx = 0
     private var resumed = false
     private var attached = false
+
+    // Bounded create-retry (bug-hunt #1): surfaceCreated can fire
+    // before the native window is configured (BLAST transaction not
+    // yet applied) — ANativeWindow_fromSurface then returns null and
+    // surfaceChanged arrives back-to-back in the same window, leaving
+    // no later callback to retry from. Repost attempts with backoff
+    // while attached and sessionless.
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var createRetries = 0
+    private val createRetryRunnable = Runnable {
+        if (attached && session == 0L) {
+            val surface = holder.surface
+            if (surface != null && surface.isValid) {
+                startSession(surface)
+                if (resumed && session != 0L) startFrames()
+            }
+        }
+    }
+
+    private fun scheduleCreateRetry() {
+        if (!attached || session != 0L || createRetries >= MAX_CREATE_RETRIES) return
+        val delayMs = minOf(100L * (1L shl createRetries.coerceAtMost(4)), 1_000L)
+        createRetries++
+        handler.removeCallbacks(createRetryRunnable)
+        handler.postDelayed(createRetryRunnable, delayMs)
+    }
 
     private val refreshHz: Float
         get() {
@@ -89,15 +119,38 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         attached = false
+        handler.removeCallbacks(createRetryRunnable)
+        createRetries = 0
         stopFrames()
         stopSession()
+        // No stale geometry/surface may leak into the next surface
+        // incarnation (bug-hunt #1 stale-size variant).
+        widthPx = 0
+        heightPx = 0
+        lastSurface = null
     }
 
     fun onResumed() {
         resumed = true
-        if (attached && session != 0L) {
+        if (attached && session == 0L) {
+            // Recovery path: a failed early create must not strand
+            // the session (Launch tap lands here).
+            ensureSession()
+        } else if (attached && session != 0L) {
             NexBridge.nativeResume()
             startFrames()
+        }
+    }
+
+    /** Retry session creation on the current surface, if sessionless. */
+    fun ensureSession() {
+        if (session != 0L || !attached) return
+        val surface = holder.surface
+        if (surface != null && surface.isValid) {
+            startSession(surface)
+            if (resumed && session != 0L) startFrames()
+        } else {
+            scheduleCreateRetry()
         }
     }
 
@@ -150,6 +203,12 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             val code = runCatching { NexBridge.nativeLastError() }.getOrDefault(5)
             recordCreateFailure(code, surface, w, h)
             onSessionError?.invoke(code)
+            // The window may simply not be configured yet (early
+            // create): retry with backoff instead of stranding.
+            scheduleCreateRetry()
+        } else {
+            createRetries = 0
+            handler.removeCallbacks(createRetryRunnable)
         }
     }
 

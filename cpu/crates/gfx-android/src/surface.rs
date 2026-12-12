@@ -278,6 +278,27 @@ impl Surface for AndroidSurface {
             }
         };
 
+        // Validate BEFORE marking the surface locked (bug-hunt #2):
+        // previously locked/locked_buffer were set first and the
+        // error paths below unlocked without clearing them, leaving
+        // FrameInProgress forever. Validation failures while the
+        // window is still configuring are transient — unlock and
+        // let the next frame retry, without poisoning `lost`.
+        let bpp = format.bytes_per_pixel();
+        if buffer.width <= 0 || buffer.height <= 0 || buffer.stride < buffer.width {
+            // SAFETY: the window is locked; balance before bailing.
+            unsafe { ANativeWindow_unlockAndPost(self.window) };
+            return Err(GfxError::SurfaceLost);
+        }
+        let Some(stride) = (buffer.stride as usize).checked_mul(bpp) else {
+            unsafe { ANativeWindow_unlockAndPost(self.window) };
+            return Err(GfxError::SurfaceLost);
+        };
+        let Some(len) = stride.checked_mul(buffer.height as usize) else {
+            unsafe { ANativeWindow_unlockAndPost(self.window) };
+            return Err(GfxError::SurfaceLost);
+        };
+
         // The system may have widened the dirty region it needs repainted.
         self.pending_dirty = bounds;
         self.locked = true;
@@ -288,24 +309,6 @@ impl Surface for AndroidSurface {
             stride: buffer.stride,
             format,
         });
-
-        let bpp = format.bytes_per_pixel();
-        if buffer.width <= 0 || buffer.height <= 0 || buffer.stride < buffer.width {
-            // SAFETY: the window is locked; balance before bailing.
-            unsafe { ANativeWindow_unlockAndPost(self.window) };
-            self.lost = true;
-            return Err(GfxError::SurfaceLost);
-        }
-        let Some(stride) = (buffer.stride as usize).checked_mul(bpp) else {
-            unsafe { ANativeWindow_unlockAndPost(self.window) };
-            self.lost = true;
-            return Err(GfxError::SurfaceLost);
-        };
-        let Some(len) = stride.checked_mul(buffer.height as usize) else {
-            unsafe { ANativeWindow_unlockAndPost(self.window) };
-            self.lost = true;
-            return Err(GfxError::SurfaceLost);
-        };
         Ok(SurfaceBuffer::new(
             buffer.bits.cast::<u8>(),
             len,

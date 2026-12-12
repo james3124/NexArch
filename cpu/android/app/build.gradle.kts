@@ -110,6 +110,10 @@ if (!project.hasProperty("skipCargo")) {
             val cmd = mutableListOf(
                 "cargo", "ndk",
                 "-t", "arm64-v8a",
+                // -P (capital) = cargo-ndk platform API level; matches
+                // minSdk 26 (libnativewindow stub exists only at 26+).
+                // Lowercase -p would be the package selector.
+                "-P", "26",
                 "-o", "android/app/src/main/jniLibs",
                 "build",
             )
