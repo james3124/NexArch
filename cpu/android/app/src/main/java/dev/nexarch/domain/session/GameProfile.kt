@@ -27,11 +27,21 @@ data class GameProfile(
     val schema: Int = CURRENT_SCHEMA,
 ) {
     fun sanitized(): GameProfile = copy(
+        // NaN guard (guard-audit domain #3): Float.NaN.coerceIn returns
+        // NaN, and JSONObject.put then throws on serialization.
         stepBudget = stepBudget.coerceIn(1_000, 500_000),
-        resolutionScale = (resolutionScale.coerceIn(0.25f, 1.0f) * 20).let {
-            (kotlin.math.round(it) / 20f).coerceIn(0.25f, 1.0f)
+        resolutionScale = if (resolutionScale.isFinite()) {
+            (resolutionScale.coerceIn(0.25f, 1.0f) * 20).let {
+                (kotlin.math.round(it) / 20f).coerceIn(0.25f, 1.0f)
+            }
+        } else {
+            1.0f
         },
-        touchSensitivity = touchSensitivity.coerceIn(0.5f, 3.0f),
+        touchSensitivity = if (touchSensitivity.isFinite()) {
+            touchSensitivity.coerceIn(0.5f, 3.0f)
+        } else {
+            1.5f
+        },
         env = env.filterKeys { key ->
             key.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$"))
         },

@@ -950,7 +950,10 @@ fn command_list_ia_set_vertex_buffers(win32: &mut Win32, args: &[u64]) -> u64 {
     let start = d3dcom::com_arg(win32, args, 0) as usize;
     let count = d3dcom::com_arg(win32, args, 1).min(16) as usize;
     let views = d3dcom::com_arg(win32, args, 2);
-    if views == 0 {
+    // Guest start slot is uncapped input to a Vec resize below
+    // (HIGH-1): IA stages bind a handful of vertex buffers; drop
+    // absurd starts instead of allocating gigabytes.
+    if views == 0 || start > 1024 {
         return S_OK;
     }
     let ptr_size = if win32.arch() == GuestArch::X64 { 8u64 } else { 4 };
@@ -1022,6 +1025,12 @@ fn command_list_draw_instanced(win32: &mut Win32, args: &[u64]) -> u64 {
         return S_OK;
     };
     if location == 0 {
+        return S_OK;
+    }
+    // Validate BEFORE building the full index vector (HIGH-1): the
+    // post-build 4096 cap was unreachable protection — a guest
+    // vertex_count of ~4B allocated the whole Vec first.
+    if start as usize + vertex_count > 4096 {
         return S_OK;
     }
     let indices: Vec<u32> = if ia.topology == 5 {
@@ -1364,6 +1373,11 @@ fn d3d_create_blob(win32: &mut Win32, args: &[u64]) -> u64 {
     let out = d3dcom::plain_arg(args, 1);
     if out == 0 {
         return E_POINTER;
+    }
+    // Guest-sized allocation cap (HIGH-1): real shader blobs are far
+    // below this; an uncapped vec![0; size] aborts the host process.
+    if size > (64 << 20) {
+        return d3dcom::E_OUTOFMEMORY;
     }
     let bytes = vec![0u8; size as usize];
     let blob = create_blob(win32, &bytes);

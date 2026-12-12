@@ -98,6 +98,11 @@ fun ImportWizardScreen(navController: NavController, container: AppContainer) {
         container.pendingImportFolder.collect { path ->
             if (path != null) {
                 container.pendingImportFolder.value = null
+                // Browser Add pre-selects the clicked exe (import-audit
+                // #10): apply before the scan so the VM honours it.
+                val exeName = container.pendingImportExe.value
+                container.pendingImportExe.value = null
+                viewModel.selectExeByName(exeName)
                 viewModel.onFolderPicked(path)
             }
         }

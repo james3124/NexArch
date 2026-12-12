@@ -30,7 +30,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -81,12 +84,24 @@ fun FileBrowserScreen(
     var gridMode by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
-    var refreshing by remember { mutableStateOf(false) }
 
-    val hasAccess by produceState(initialValue = true) {
+    // Resume-keyed refresh (import-audit #9): access/volumes are
+    // re-probed on every ON_RESUME so returning from system Settings
+    // or a volume change is reflected without leaving composition.
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val hasAccess by produceState(initialValue = true, resumeTick) {
         value = withContext(Dispatchers.IO) { Paths.hasAllFilesAccess(context) }
     }
-    val volumes by produceState(initialValue = emptyList<File>()) {
+    val volumes by produceState(initialValue = emptyList<File>(), resumeTick) {
         value = withContext(Dispatchers.IO) {
             File("/storage").listFiles()
                 ?.filter { it.isDirectory && it.name != "emulated" && it.name != "self" }
@@ -287,12 +302,8 @@ fun FileBrowserScreen(
                 )
             }
             PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = {
-                    refreshing = true
-                    viewModel.open(viewModel.currentDir)
-                    refreshing = false
-                },
+                isRefreshing = viewModel.loading,
+                onRefresh = { viewModel.open(viewModel.currentDir) },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (gridMode) {
@@ -352,8 +363,15 @@ fun FileBrowserScreen(
     }
 
     selectedExe?.let { exe ->
-        val peInfo by produceState<PeInfo?>(initialValue = null, exe.absolutePath) {
-            value = withContext(Dispatchers.IO) { PeInspector.inspect(exe) }
+        // Resolved flag distinguishes "still inspecting" from
+        // "inspected, not a valid PE" (both have peInfo == null).
+        var peResolved by remember(exe.absolutePath) { mutableStateOf(false) }
+        var peInfo by remember(exe.absolutePath) { mutableStateOf<PeInfo?>(null) }
+        LaunchedEffect(exe.absolutePath) {
+            peInfo = withContext(Dispatchers.IO) {
+                runCatching { PeInspector.inspect(exe) }.getOrNull()
+            }
+            peResolved = true
         }
         AlertDialog(
             onDismissRequest = { selectedExe = null },
@@ -376,6 +394,7 @@ fun FileBrowserScreen(
             confirmButton = {
                 Row {
                     TextButton(
+                        enabled = peResolved,
                         onClick = {
                             val file = exe
                             selectedExe = null
@@ -383,10 +402,12 @@ fun FileBrowserScreen(
                         },
                     ) { Text(stringResource(R.string.browse_run_now)) }
                     TextButton(
+                        enabled = peResolved,
                         onClick = {
-                            val parent = exe.parentFile
                             selectedExe = null
-                            if (parent != null) onAddToLibrary?.invoke(parent)
+                            // Pass the exe itself: the wizard pre-selects
+                            // it instead of re-ranking the whole folder.
+                            onAddToLibrary?.invoke(exe)
                         },
                     ) { Text(stringResource(R.string.browse_add_to_library)) }
                 }

@@ -132,12 +132,22 @@ class LibraryRepositoryImpl(
 
     override suspend fun remove(gameId: String) = dao.delete(gameId)
 
+    /** FK guard: play_sessions.gameId references games(id); a session
+     *  whose game was deleted mid-play must degrade to ephemeral
+     *  (NULL) instead of throwing SQLiteConstraintException in the
+     *  fire-and-forget teardown coroutine (data-review #4). */
+    private suspend fun sessionEntityOrNullGame(session: PlaySession): dev.nexarch.data.db.PlaySessionEntity {
+        val entity = session.toEntity()
+        val gid = entity.gameId ?: return entity
+        return if (dao.byId(gid) != null) entity else entity.copy(gameId = null)
+    }
+
     override suspend fun recordSessionStart(session: PlaySession) {
-        sessionsDao.upsert(session.toEntity())
+        sessionsDao.upsert(sessionEntityOrNullGame(session))
     }
 
     override suspend fun recordSessionEnd(session: PlaySession) {
-        sessionsDao.upsert(session.toEntity())
+        sessionsDao.upsert(sessionEntityOrNullGame(session))
         if (session.gameId == null) sessionsDao.pruneEphemeral()
         session.gameId?.let { gameId ->
             sessionsDao.pruneForGame(gameId)
@@ -202,7 +212,12 @@ class LibraryRepositoryImpl(
             // folder so a moved game keeps its tuning (§8.9).
             val oldSidecar = File(entity.folderPath, GameProfileStore.SIDECAR_DIR)
             val newSidecar = File(folder, GameProfileStore.SIDECAR_DIR)
-            if (oldSidecar != newSidecar && oldSidecar.isDirectory) {
+            // Canonical compare (data-review #8): alias paths to the
+            // same directory (/sdcard vs /storage/emulated/0) must not
+            // pass the guard and self-truncate via copyTo(overwrite).
+            if (oldSidecar.isDirectory &&
+                oldSidecar.canonicalPath != newSidecar.canonicalPath
+            ) {
                 runCatching {
                     newSidecar.mkdirs()
                     File(oldSidecar, GameProfileStore.PROFILE_FILE).takeIf { it.isFile }
@@ -337,12 +352,14 @@ class LibraryRepositoryImpl(
     }
 
     private fun folderSize(folder: File): Long {
+        // Real cap (data-review #15): return@forEach only skipped one
+        // element; break the walk once the entry budget is spent.
         var total = 0L
         var entries = 0
-        folder.walkTopDown().forEach { file ->
+        for (file in folder.walkTopDown()) {
             if (file.isFile) {
                 total += file.length()
-                if (++entries >= 50_000) return@forEach
+                if (++entries >= 50_000) break
             }
         }
         return total

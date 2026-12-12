@@ -49,6 +49,7 @@ import dev.nexarch.ui.theme.Dimens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * Per-game profile editor (plan §7.7, §15.2); target `"default"`
@@ -61,34 +62,73 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
     val isDefault = target == "default"
     val scope = rememberCoroutineScope()
 
+    // gameResolved distinguishes "still loading" from "game is gone"
+    // (guard-audit M1: null forever otherwise). Producer bodies are
+    // runCatching-guarded so DB failures surface as not-found, not crash.
+    var gameResolved by remember(target) { mutableStateOf(false) }
     val game by produceState<Game?>(initialValue = null, target) {
-        value = if (isDefault) null else container.libraryRepository.game(target)
+        value = if (isDefault) {
+            null
+        } else {
+            runCatching { container.libraryRepository.game(target) }.getOrNull()
+        }
+        gameResolved = true
     }
     val profile by produceState<GameProfile?>(initialValue = null, game?.id) {
-        value = game?.let { container.libraryRepository.profileFor(it) }
+        value = game?.let {
+            runCatching { container.libraryRepository.profileFor(it) }.getOrNull()
+        }
     }
-    val globals by container.settings.settings.collectAsState(initial = Settings.DEFAULT)
+    // Nullable globals (guard-audit H2): collectAsState(DEFAULT) made
+    // the init effect latch onto DEFAULT before DataStore emitted,
+    // and Save then overwrote real defaults with DEFAULT values.
+    val globals by container.settings.settings.collectAsState(initial = null)
 
-    var preset by remember { mutableStateOf(ProfilePreset.Medium) }
-    var stepBudget by remember { mutableFloatStateOf(60_000f) }
-    var resolutionScale by remember { mutableFloatStateOf(1.0f) }
-    var inputMode by remember { mutableStateOf(InputMode.Direct) }
-    var audioEnabled by remember { mutableStateOf(true) }
-    var touchSensitivity by remember { mutableFloatStateOf(1.5f) }
-    var allowRotation by remember { mutableStateOf(false) }
+    // rememberSaveable editor state (guard-audit M5): edits survive
+    // rotation/process death instead of silently reloading.
+    var preset by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(ProfilePreset.Medium)
+    }
+    var stepBudget by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableFloatStateOf(60_000f)
+    }
+    var resolutionScale by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableFloatStateOf(1.0f)
+    }
+    var inputMode by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(InputMode.Direct)
+    }
+    var audioEnabled by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(true)
+    }
+    var touchSensitivity by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableFloatStateOf(1.5f)
+    }
+    var allowRotation by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
     var confirmReset by remember { mutableStateOf(false) }
-    var argsText by remember { mutableStateOf("") }
-    var envText by remember { mutableStateOf("") }
-    var initialized by remember { mutableStateOf(false) }
+    var argsText by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf("")
+    }
+    var envText by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf("")
+    }
+    var initialized by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(profile, globals, isDefault) {
         if (initialized) return@LaunchedEffect
         if (isDefault) {
-            preset = globals.defaultPreset
-            stepBudget = globals.defaultStepBudget.toFloat()
-            resolutionScale = globals.resolutionScale
-            inputMode = globals.inputModeDefault
-            audioEnabled = globals.audioEnabled
+            val currentGlobals = globals ?: return@LaunchedEffect
+            preset = currentGlobals.defaultPreset
+            stepBudget = currentGlobals.defaultStepBudget.toFloat()
+            resolutionScale = currentGlobals.resolutionScale
+            inputMode = currentGlobals.inputModeDefault
+            audioEnabled = currentGlobals.audioEnabled
             initialized = true
         } else if (profile != null) {
             val current = profile!!
@@ -123,12 +163,21 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
             }
             .toMap()
 
+    /** Lines that would be silently dropped by [parseEnv] (no `=`). */
+    fun droppedEnvLines(text: String): Int =
+        text.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .count { line -> line.split("=", limit = 2).let { it.size != 2 || it[0].isBlank() } }
+
     // Logarithmic step-budget slider (§7.7): 1k–500k.
     fun sliderToSteps(t: Float): Int {
         val min = kotlin.math.ln(1_000.0)
         val max = kotlin.math.ln(500_000.0)
-        return kotlin.math.exp(min + t.coerceIn(0f, 1f) * (max - min)).toInt()
-            .coerceIn(1_000, 500_000)
+        // roundToInt (not truncation): a near-zero drag from a preset
+        // budget must land back on the preset, not flip to Custom (L3).
+        return kotlin.math.exp(min + t.coerceIn(0f, 1f) * (max - min))
+            .roundToInt().coerceIn(1_000, 500_000)
     }
     fun stepsToSlider(steps: Int): Float {
         val min = kotlin.math.ln(1_000.0)
@@ -156,12 +205,29 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
         },
     ) { padding ->
         if (!initialized) {
-            Text(stringResource(R.string.profile_loading_profile),
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier
-                    .padding(padding)
-                    .padding(Dimens.screenPadding),
-            )
+            if (!isDefault && gameResolved && game == null) {
+                Column(
+                    modifier = Modifier
+                        .padding(padding)
+                        .padding(Dimens.screenPadding),
+                ) {
+                    Text(
+                        stringResource(R.string.profile_game_not_found),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(onClick = { navController.popBackStack() }) {
+                        Text(stringResource(R.string.common_back))
+                    }
+                }
+            } else {
+                Text(stringResource(R.string.profile_loading_profile),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .padding(padding)
+                        .padding(Dimens.screenPadding),
+                )
+            }
             return@Scaffold
         }
         Box(
@@ -170,8 +236,8 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
         ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = Dimens.maxContentWidth)
+                .fillMaxWidth()
                 .padding(horizontal = Dimens.screenPadding)
                 .verticalScroll(rememberScrollState()),
         ) {
@@ -218,12 +284,16 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                 checked = audioEnabled,
                 onCheckedChange = { audioEnabled = it },
             )
-            SliderRow(
-                title = "Touch drag sensitivity",
-                valueText = "%.1fx".format(touchSensitivity),
-                value = touchSensitivity,
-                valueRange = 0.5f..3.0f,
-            ) { touchSensitivity = it }
+            // Per-game only: the default profile has no sensitivity
+            // field, so showing the slider there was a dead control.
+            if (!isDefault) {
+                SliderRow(
+                    title = "Touch drag sensitivity",
+                    valueText = "%.1fx".format(touchSensitivity),
+                    value = touchSensitivity,
+                    valueRange = 0.5f..3.0f,
+                ) { touchSensitivity = it }
+            }
             if (!isDefault) {
                 SwitchRow(
                     title = "Allow rotation in play",
@@ -246,39 +316,65 @@ fun ProfileEditorScreen(container: AppContainer, target: String, navController: 
                     minLines = 2,
                     label = { Text(stringResource(R.string.profile_key_value_per_line)) },
                 )
+                val dropped = droppedEnvLines(envText)
+                if (dropped > 0) {
+                    Text(
+                        stringResource(R.string.settings_lines_dropped, dropped),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = Dimens.spacingXs),
+                    )
+                }
+            }
+            saveError?.let { message ->
+                Text(
+                    stringResource(R.string.profile_save_failed, message),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = Dimens.spacingSm),
+                )
             }
             Button(
+                enabled = !saving,
                 onClick = {
+                    if (saving) return@Button
+                    saving = true
+                    saveError = null
                     scope.launch {
-                        if (isDefault) {
-                            container.settings.update {
-                                it.copy(
-                                    defaultPreset = preset,
-                                    defaultStepBudget = stepBudget.toInt(),
+                        val result = runCatching {
+                            if (isDefault) {
+                                container.settings.update {
+                                    it.copy(
+                                        defaultPreset = preset,
+                                        defaultStepBudget = stepBudget.toInt(),
+                                        resolutionScale = resolutionScale,
+                                        inputModeDefault = inputMode,
+                                        audioEnabled = audioEnabled,
+                                    )
+                                }
+                            } else {
+                                val current = game ?: return@runCatching
+                                val updated = GameProfile(
+                                    preset = preset,
+                                    stepBudget = stepBudget.toInt(),
                                     resolutionScale = resolutionScale,
-                                    inputModeDefault = inputMode,
+                                    inputMode = inputMode,
+                                    touchLayout = profile?.touchLayout ?: "{}",
+                                    touchSensitivity = touchSensitivity,
                                     audioEnabled = audioEnabled,
+                                    args = parseArgs(argsText),
+                                    env = parseEnv(envText),
+                                    allowRotation = allowRotation,
                                 )
-                            }
-                        } else {
-                            val current = game ?: return@launch
-                            val updated = GameProfile(
-                                preset = preset,
-                                stepBudget = stepBudget.toInt(),
-                                resolutionScale = resolutionScale,
-                                inputMode = inputMode,
-                                touchLayout = profile?.touchLayout ?: "{}",
-                                touchSensitivity = touchSensitivity,
-                                audioEnabled = audioEnabled,
-                                args = parseArgs(argsText),
-                                env = parseEnv(envText),
-                                allowRotation = allowRotation,
-                            )
-                            withContext(Dispatchers.IO) {
-                                container.libraryRepository.saveProfile(current, updated)
+                                withContext(Dispatchers.IO) {
+                                    container.libraryRepository.saveProfile(current, updated)
+                                }
                             }
                         }
-                        navController.popBackStack()
+                        saving = false
+                        result.exceptionOrNull()?.let { error ->
+                            saveError = error.message ?: error.javaClass.simpleName
+                        } ?: navController.popBackStack()
                     }
                 },
                 modifier = Modifier

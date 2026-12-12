@@ -52,9 +52,18 @@ fun NexNavHost() {
     }
     val onboardingDone by container.settings.onboardingDone.collectAsState(initial = false)
     val navController = rememberNavController()
-    var pendingPick by remember { mutableStateOf(false) }
-    var pendingBrowse by remember { mutableStateOf(false) }
-    var pendingFolder by remember { mutableStateOf<String?>(null) }
+    // Saveable pending onboarding actions (guard-audit M5): rotation/
+    // process death between the onboarding callback and the
+    // onboardingDone emission must not drop the chosen action.
+    var pendingPick by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+    var pendingBrowse by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+    var pendingFolder by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
 
     // Onboarding finish actions (§7.9): folder pick → picker-mode
     // browser, "Browse files" → browser, Downloads offer → import
@@ -86,32 +95,47 @@ fun NexNavHost() {
         container.pendingOpenGame.collect { id ->
             if (id != null && onboardingDone) {
                 container.pendingOpenGame.value = null
-                navController.navigate("details/$id")
+                navController.navigate("details/${android.net.Uri.encode(id)}")
             }
         }
     }
 
     // Deep links and VIEW intents (plan §9.1, Appendix A.4). Everything
     // arrives as a tap-equivalent navigation — users never type these.
-    LaunchedEffect(container.pendingDeepLink) {
+    // Keyed on onboardingDone (guard-audit H1): without it, a cold-start
+    // link collected while onboarding shows suspends forever and the
+    // flip to done never restarts the effect — the link was lost.
+    LaunchedEffect(container.pendingDeepLink, onboardingDone) {
         container.pendingDeepLink.collect { link ->
             if (link != null && onboardingDone) {
                 container.pendingDeepLink.value = null
+                val bareId = Regex("^[A-Za-z0-9_-]+$")
                 when {
-                    link.startsWith("nexarch://play/") ->
-                        navController.navigate(
-                            "play?gameId=${link.removePrefix("nexarch://play/")}",
-                        )
-                    link.startsWith("nexarch://import") ->
-                        navController.navigate("import")
-                    link.startsWith("nexarch://diagnostics") -> {
-                        val suffix = link.removePrefix("nexarch://diagnostics").trim('/')
-                        if (suffix.isNotEmpty()) {
-                            navController.navigate("diagnostics?gameId=$suffix")
-                        } else {
-                            navController.navigate("diagnostics")
+                    link.startsWith("nexarch://play/") -> {
+                        val id = link.removePrefix("nexarch://play/")
+                            .substringBefore('?').trim('/')
+                        if (bareId.matches(id)) {
+                            navController.navigate(
+                                "play?gameId=${android.net.Uri.encode(id)}",
+                            )
                         }
                     }
+                    link == "nexarch://import" || link.startsWith("nexarch://import?") ->
+                        navController.navigate("import")
+                    link.startsWith("nexarch://diagnostics") -> {
+                        val suffix = link.removePrefix("nexarch://diagnostics")
+                            .substringBefore('?').trim('/')
+                        if (suffix.isEmpty()) {
+                            navController.navigate("diagnostics")
+                        } else if (bareId.matches(suffix)) {
+                            navController.navigate(
+                                "diagnostics?gameId=${android.net.Uri.encode(suffix)}",
+                            )
+                        }
+                    }
+                    // Unknown nexarch:// links are ignored, not routed
+                    // to the wizard as garbage file URIs (guard-audit L7).
+                    link.startsWith("nexarch://") -> Unit
                     else -> {
                         container.pendingImportUri.value = android.net.Uri.parse(link)
                         navController.navigate("import")
@@ -143,7 +167,10 @@ fun NexNavHost() {
                     onClick = {
                         showCrash = false
                         container.previousRunCrashed.value = false
-                        navController.navigate("diagnostics")
+                        // Route via pendingDeepLink (guard-audit H5):
+                        // during onboarding the NavHost is not composed
+                        // yet, so a direct navigate() here crashes.
+                        container.pendingDeepLink.value = "nexarch://diagnostics"
                     },
                 ) { Text(stringResource(R.string.nav_view_diagnostics)) }
             },
@@ -196,8 +223,11 @@ fun NexNavHost() {
         },
     ) {
         composable("library") {
+            // Start false (guard-audit L5): the persisted value arrives
+            // async; initial true would run the sweep once even when
+            // the user disabled check-on-launch.
             val checkOnLaunch by androidx.compose.runtime.produceState(
-                initialValue = true,
+                initialValue = false,
             ) {
                 value = container.settings.current().checkLibraryOnLaunch
             }
@@ -239,7 +269,9 @@ fun NexNavHost() {
             )
         }
         composable("settings") {
-            SettingsScreen(container.settings, navController) { navController.popBackStack() }
+            SettingsScreen(container.settings, navController, container.appScope) {
+                navController.popBackStack()
+            }
         }
         composable("profile/{target}") { entry ->
             ProfileEditorScreen(
@@ -272,7 +304,9 @@ fun NexNavHost() {
             val libraryRoots by container.settings.libraryRoots.collectAsState(
                 initial = emptyList<String>(),
             )
-            val browseScope = androidx.compose.runtime.rememberCoroutineScope()
+            // appScope (not rememberCoroutineScope): navigation away
+            // must not cancel the recents write mid-flight (guard-audit M3).
+            val browseScope = container.appScope
             FileBrowserScreen(
                 pick = entry.arguments?.getBoolean("pick") ?: false,
                 onPicked = { file ->
@@ -299,13 +333,13 @@ fun NexNavHost() {
                         "play?exe=${android.net.Uri.encode(file.absolutePath)}",
                     )
                 },
-                onAddToLibrary = { folder ->
+                onAddToLibrary = { exe ->
                     browseScope.launch {
-                        folder.listFiles()
-                            ?.filter { it.name.endsWith(".exe", true) }
-                            ?.forEach { container.settings.recordRecentExe(it.absolutePath) }
+                        container.settings.recordRecentExe(exe.absolutePath)
                     }
-                    container.pendingImportFolder.value = folder.absolutePath
+                    container.pendingImportFolder.value =
+                        exe.parentFile?.absolutePath ?: exe.absolutePath
+                    container.pendingImportExe.value = exe.name
                     navController.navigate("import")
                 },
                 onOpenSettings = { navController.navigate("settings") },

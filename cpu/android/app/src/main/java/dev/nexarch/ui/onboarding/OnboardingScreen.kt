@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -100,21 +101,40 @@ fun OnboardingScreen(
     }
 
     fun finish(pickFolder: Boolean, browse: Boolean = false, folderPath: String? = null) {
+        // Writes complete BEFORE the callback (import-audit #14):
+        // process death in the gap must not lose the chosen action
+        // after onboarding_done flipped.
         scope.launch {
-            settings.setStorageAccessGranted(granted)
-            settings.setOnboardingDone(true)
+            runCatching {
+                settings.setStorageAccessGranted(granted)
+                settings.setOnboardingDone(true)
+            }
+            onDone(pickFolder, browse, folderPath)
         }
-        onDone(pickFolder, browse, folderPath)
     }
 
     fun requestAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:${context.packageName}"),
-                ),
-            )
+            // Guarded (import-audit #15): OEM builds may lack the action.
+            val opened = runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    ),
+                )
+                true
+            }.getOrDefault(false)
+            if (!opened) {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}"),
+                        ),
+                    )
+                }
+            }
         } else {
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
@@ -127,6 +147,7 @@ fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(Dimens.screenPadding),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,

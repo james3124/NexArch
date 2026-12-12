@@ -5,7 +5,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -14,31 +13,54 @@ import java.io.File
  * Polls every 500 ms while running; writes are flushed per chunk
  * so a process death loses at most half a second of log. Lines are
  * tagged with a `game=`/`session=` header (§16.2).
+ *
+ * Hardening (bridge-audit #3/#6): file-I/O failures are contained
+ * (pump stops, ShellLog notes it — storage-full must never crash
+ * the session it is diagnosing), restart joins the previous writer
+ * before truncating the target, and [finish] drains the ring tail
+ * before closing so the final <500 ms of log is not lost.
  */
 class LogPump(private val scope: CoroutineScope) {
 
+    @Volatile
     private var job: Job? = null
+
+    @Volatile
+    private var finishing: Boolean = false
 
     fun start(logFile: File, tag: String? = null) {
         if (!NexBridge.available) return
-        stop()
+        val previous = job
+        finishing = false
         job = scope.launch(Dispatchers.IO) {
-            logFile.parentFile?.mkdirs()
-            logFile.bufferedWriter().use { writer ->
-                if (tag != null) {
-                    writer.write("# $tag\n")
-                    writer.flush()
-                }
-                while (isActive) {
-                    val chunk = runCatching { NexBridge.nativeDrainLog(MAX_CHUNK_BYTES) }
-                        .getOrNull()
-                    if (!chunk.isNullOrEmpty()) {
-                        writer.write(chunk)
+            // Join the previous writer before truncating the target:
+            // cancel-without-join allowed two writers on one file.
+            previous?.cancel()
+            previous?.join()
+            val ok = runCatching {
+                logFile.parentFile?.mkdirs()
+                logFile.bufferedWriter().use { writer ->
+                    if (tag != null) {
+                        writer.write("# $tag\n")
                         writer.flush()
-                    } else {
-                        delay(POLL_MS)
+                    }
+                    while (isActive) {
+                        val chunk = runCatching { NexBridge.nativeDrainLog(MAX_CHUNK_BYTES) }
+                            .getOrNull()
+                        if (!chunk.isNullOrEmpty()) {
+                            writer.write(chunk)
+                            writer.flush()
+                        } else if (finishing) {
+                            break
+                        } else {
+                            delay(POLL_MS)
+                        }
                     }
                 }
+                true
+            }
+            ok.onFailure { error ->
+                dev.nexarch.util.ShellLog.log("logpump", "writer stopped: ${error.message}")
             }
         }
     }
@@ -49,15 +71,17 @@ class LogPump(private val scope: CoroutineScope) {
     }
 
     /**
-     * Cancel and wait for the writer to flush/close before callers
-     * copy the log (e.g. `last-session.log`, §16.2) — avoids racing
-     * a half-flushed file.
+     * Drain the ring tail, then wait for the writer to flush/close
+     * before callers copy the log (e.g. `last-session.log`, §16.2).
      */
     suspend fun finish() {
-        val current = job ?: return
-        job = null
-        current.cancel()
-        joinAll(current)
+        val current = synchronized(this) {
+            val taken = job
+            job = null
+            taken
+        } ?: return
+        finishing = true
+        current.join()
     }
 
     private companion object {

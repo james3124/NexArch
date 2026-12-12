@@ -80,6 +80,16 @@ impl AndroidSurface {
 
     fn release(&mut self) {
         if !self.window.is_null() {
+            // Force-unlock first (bridge-review S1): a panic/drop
+            // mid-frame can reach release() with a lock outstanding;
+            // releasing a locked ANativeWindow strands the compositor
+            // buffer. Balance the lock before releasing the reference.
+            if self.locked {
+                // SAFETY: a successful `lock` is outstanding.
+                unsafe { ANativeWindow_unlockAndPost(self.window) };
+                self.locked = false;
+                self.locked_buffer = None;
+            }
             // SAFETY: we own exactly one reference and release it once.
             unsafe { ANativeWindow_release(self.window) };
             self.window = core::ptr::null_mut();
@@ -285,18 +295,21 @@ impl Surface for AndroidSurface {
         // window is still configuring are transient — unlock and
         // let the next frame retry, without poisoning `lost`.
         let bpp = format.bytes_per_pixel();
+        // Transient typing (bridge-review S7): these descriptors come
+        // from a window that may still be configuring; the surface is
+        // not lost, so report Transient instead of SurfaceLost.
         if buffer.width <= 0 || buffer.height <= 0 || buffer.stride < buffer.width {
             // SAFETY: the window is locked; balance before bailing.
             unsafe { ANativeWindow_unlockAndPost(self.window) };
-            return Err(GfxError::SurfaceLost);
+            return Err(GfxError::Transient);
         }
         let Some(stride) = (buffer.stride as usize).checked_mul(bpp) else {
             unsafe { ANativeWindow_unlockAndPost(self.window) };
-            return Err(GfxError::SurfaceLost);
+            return Err(GfxError::Transient);
         };
         let Some(len) = stride.checked_mul(buffer.height as usize) else {
             unsafe { ANativeWindow_unlockAndPost(self.window) };
-            return Err(GfxError::SurfaceLost);
+            return Err(GfxError::Transient);
         };
 
         // The system may have widened the dirty region it needs repainted.

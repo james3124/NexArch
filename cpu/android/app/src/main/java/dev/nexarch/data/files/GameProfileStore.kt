@@ -21,7 +21,22 @@ class GameProfileStore {
         val file = profileFile(folder)
         if (!file.isFile) return GameProfile.defaultsFor(engine)
         return runCatching {
-            val json = JSONObject(file.readText())
+            // Bounded read (data-review #15): a planted huge
+            // profile.json must not OOM profile load.
+            val text = file.inputStream().use { input ->
+                val buffer = ByteArray(MAX_PROFILE_BYTES + 1)
+                var total = 0
+                while (total <= MAX_PROFILE_BYTES) {
+                    val read = input.read(buffer, total, buffer.size - total)
+                    if (read < 0) break
+                    total += read
+                }
+                if (total > MAX_PROFILE_BYTES) {
+                    throw IllegalArgumentException("profile.json too large")
+                }
+                buffer.decodeToString(0, total)
+            }
+            val json = JSONObject(text)
             if (json.optInt("schema", 1) > GameProfile.CURRENT_SCHEMA) {
                 // Newer-than-known schema: fall back to defaults
                 // rather than half-applying unknown fields (§10.5).
@@ -39,7 +54,9 @@ class GameProfileStore {
         val dir = sidecarDir(folder)
         dir.mkdirs()
         val target = profileFile(folder)
-        val tmp = File(dir, "$PROFILE_FILE.tmp")
+        // Unique temp name (data-review #10): concurrent writers to
+        // the same sidecar must not interleave on one shared .tmp.
+        val tmp = File(dir, "$PROFILE_FILE.${java.util.UUID.randomUUID()}.tmp")
         tmp.writeText(profile.sanitized().toJson().toString(2))
         if (!tmp.renameTo(target)) {
             // Cross-device temp/target shouldn't happen inside one
@@ -56,5 +73,6 @@ class GameProfileStore {
     companion object {
         const val SIDECAR_DIR = ".nexarch"
         const val PROFILE_FILE = "profile.json"
+        private const val MAX_PROFILE_BYTES = 1024 * 1024
     }
 }

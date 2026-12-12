@@ -67,6 +67,7 @@ import dev.nexarch.util.Paths
 fun SettingsScreen(
     settingsRepository: SettingsRepository,
     navController: NavController,
+    appScope: kotlinx.coroutines.CoroutineScope,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -144,13 +145,31 @@ fun SettingsScreen(
     }
 
     fun openStorageSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            context.startActivity(
-                Intent(
-                    AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:${context.packageName}"),
-                ),
-            )
+        // Guarded (guard-audit L4): pre-R has no all-files screen, and
+        // some OEM builds lack the manage-app action — fall back to
+        // the app-details page instead of a silent dead tap/crash.
+        val opened = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    ),
+                )
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!opened) {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${context.packageName}"),
+                    ),
+                )
+            }
         }
     }
 
@@ -164,7 +183,7 @@ fun SettingsScreen(
                 if (path != null) {
                     navController.currentBackStackEntry?.savedStateHandle
                         ?.set("library_root", null)
-                    scope.launch { settingsRepository.addLibraryRoot(path) }
+                    appScope.launch { settingsRepository.addLibraryRoot(path) }
                 }
             }
     }
@@ -185,8 +204,8 @@ fun SettingsScreen(
         ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = Dimens.maxContentWidth)
+                .fillMaxWidth()
                 .padding(horizontal = Dimens.screenPadding)
                 .verticalScroll(rememberScrollState()),
         ) {
@@ -376,9 +395,16 @@ fun SettingsScreen(
 
 @Composable
 private fun EnvEditor(initial: Map<String, String>, onSave: (Map<String, String>) -> Unit) {
-    var text by remember(initial) {
+    // Saveable text (guard-audit M5/M6): remember(initial) rebuilt the
+    // field from the persisted map on every emission — clobbering
+    // in-progress typing and discarding comments/order. Seed once.
+    var text by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(initial.entries.joinToString("\n") { "${it.key}=${it.value}" })
     }
+    val dropped = text.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .count { line -> line.split("=", limit = 2).let { it.size != 2 || it[0].isBlank() } }
     Column {
         Text(stringResource(R.string.settings_environment_overrides_one_key_value_per_line_applied_to),
             style = MaterialTheme.typography.bodyMedium,
@@ -391,6 +417,13 @@ private fun EnvEditor(initial: Map<String, String>, onSave: (Map<String, String>
                 .padding(vertical = Dimens.spacingSm),
             minLines = 3,
         )
+        if (dropped > 0) {
+            Text(
+                stringResource(R.string.settings_lines_dropped, dropped),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         Button(
             onClick = {
                 onSave(

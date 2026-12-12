@@ -23,10 +23,15 @@ object EngineDetector {
         var visited = 0
         while (stack.isNotEmpty() && visited < MAX_VISITED) {
             val (dir, depth) = stack.removeFirst()
-            val children = dir.listFiles() ?: continue
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
             for (child in children) {
+                // Cap enforced INSIDE the loop (guard-audit domain #6):
+                // one huge directory must not materialize unbounded.
+                if (visited >= MAX_VISITED) break
                 visited++
-                val rel = child.relativeTo(root).path.replace(File.separatorChar, '/')
+                val rel = runCatching {
+                    child.relativeTo(root).path.replace(File.separatorChar, '/')
+                }.getOrNull() ?: continue
                 relPaths += rel
                 if (child.isDirectory && depth < MAX_DEPTH) {
                     stack.addLast(child to depth + 1)
@@ -36,14 +41,15 @@ object EngineDetector {
 
         fun nameOf(rel: String) = rel.substringAfterLast('/').lowercase()
         fun isAtRoot(rel: String) = '/' !in rel
-        fun isUnderLib(rel: String) = rel.startsWith("lib/")
+        // Windows media is case-insensitive: Lib/, GAME/ must match too.
+        fun isUnderLib(rel: String) = rel.lowercase().startsWith("lib/")
 
         // Ren'Py (high): librenpython DLL under lib/<platform>/,
         // or a root game/ folder with compiled scripts.
         val renPyDll = relPaths.any {
             isUnderLib(it) && nameOf(it).startsWith("librenpython")
         }
-        val hasGameDir = relPaths.any { it == "game" }
+        val hasGameDir = relPaths.any { it.equals("game", ignoreCase = true) }
         val hasRpyc = relPaths.any { nameOf(it).endsWith(".rpyc") }
         if (renPyDll || (hasGameDir && hasRpyc)) {
             return Detection(EngineKind.RENPY, 0.95f)

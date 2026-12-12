@@ -2,9 +2,11 @@ package dev.nexarch.data.settings
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -16,7 +18,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "shell_settings")
+// Corruption handler (data-review #13): a corrupt prefs file must
+// degrade to defaults, not throw on every read until clear-data.
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "shell_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * Global Shell preferences (plan §15.1), DataStore-backed.
@@ -57,45 +64,48 @@ class SettingsRepository(context: Context) {
         }
     }
 
-    val settings: Flow<Settings> = store.data.map { prefs ->
-        Settings(
-            defaultPreset = prefs[KEY_DEFAULT_PRESET]?.let { name ->
-                runCatching { ProfilePreset.valueOf(name) }.getOrDefault(ProfilePreset.Medium)
-            } ?: ProfilePreset.Medium,
-            defaultStepBudget = prefs[KEY_DEFAULT_STEP_BUDGET] ?: 60_000,
-            resolutionScale = prefs[KEY_RESOLUTION_SCALE] ?: 1.0f,
-            inputModeDefault = prefs[KEY_INPUT_MODE]?.let { name ->
-                runCatching { InputMode.valueOf(name) }.getOrDefault(InputMode.Direct)
-            } ?: InputMode.Direct,
-            gamepadEnabled = prefs[KEY_GAMEPAD_ENABLED] ?: true,
-            audioEnabled = prefs[KEY_AUDIO_ENABLED] ?: true,
-            audioVolume = prefs[KEY_AUDIO_VOLUME] ?: 1.0f,
-            audioLatencyClass = prefs[KEY_AUDIO_LATENCY]?.let { name ->
-                runCatching { LatencyClass.valueOf(name) }.getOrDefault(LatencyClass.Balanced)
-            } ?: LatencyClass.Balanced,
-            hudDefault = prefs[KEY_HUD_DEFAULT] ?: false,
-            hudRefreshMs = prefs[KEY_HUD_REFRESH_MS] ?: 250,
-            logLevel = prefs[KEY_LOG_LEVEL]?.let { name ->
-                runCatching { LogLevel.valueOf(name) }.getOrDefault(LogLevel.Info)
-            } ?: LogLevel.Info,
-            logKeepDays = prefs[KEY_LOG_KEEP_DAYS] ?: 30,
-            allowRotationInPlay = prefs[KEY_ALLOW_ROTATION] ?: false,
-            keepScreenOn = prefs[KEY_KEEP_SCREEN_ON] ?: true,
-            envOverrides = prefs[KEY_ENV_OVERRIDES].orEmpty().mapNotNull { entry ->
-                val parts = entry.split("=", limit = 2)
-                if (parts.size == 2 && parts[0].isNotBlank()) parts[0] to parts[1] else null
-            }.toMap(),
-            checkLibraryOnLaunch = prefs[KEY_CHECK_LIBRARY] ?: true,
-            confirmBeforeDeleteFiles = prefs[KEY_CONFIRM_DELETE] ?: true,
-            autoCoverFromFirstFrame = prefs[KEY_AUTO_COVER] ?: true,
-        ).sanitized()
-    }
+    private fun Preferences.toSettings(): Settings = Settings(
+        defaultPreset = this[KEY_DEFAULT_PRESET]?.let { name ->
+            runCatching { ProfilePreset.valueOf(name) }.getOrDefault(ProfilePreset.Medium)
+        } ?: ProfilePreset.Medium,
+        defaultStepBudget = this[KEY_DEFAULT_STEP_BUDGET] ?: 60_000,
+        resolutionScale = this[KEY_RESOLUTION_SCALE] ?: 1.0f,
+        inputModeDefault = this[KEY_INPUT_MODE]?.let { name ->
+            runCatching { InputMode.valueOf(name) }.getOrDefault(InputMode.Direct)
+        } ?: InputMode.Direct,
+        gamepadEnabled = this[KEY_GAMEPAD_ENABLED] ?: true,
+        audioEnabled = this[KEY_AUDIO_ENABLED] ?: true,
+        audioVolume = this[KEY_AUDIO_VOLUME] ?: 1.0f,
+        audioLatencyClass = this[KEY_AUDIO_LATENCY]?.let { name ->
+            runCatching { LatencyClass.valueOf(name) }.getOrDefault(LatencyClass.Balanced)
+        } ?: LatencyClass.Balanced,
+        hudDefault = this[KEY_HUD_DEFAULT] ?: false,
+        hudRefreshMs = this[KEY_HUD_REFRESH_MS] ?: 250,
+        logLevel = this[KEY_LOG_LEVEL]?.let { name ->
+            runCatching { LogLevel.valueOf(name) }.getOrDefault(LogLevel.Info)
+        } ?: LogLevel.Info,
+        logKeepDays = this[KEY_LOG_KEEP_DAYS] ?: 30,
+        allowRotationInPlay = this[KEY_ALLOW_ROTATION] ?: false,
+        keepScreenOn = this[KEY_KEEP_SCREEN_ON] ?: true,
+        envOverrides = this[KEY_ENV_OVERRIDES].orEmpty().mapNotNull { entry ->
+            val parts = entry.split("=", limit = 2)
+            if (parts.size == 2 && parts[0].isNotBlank()) parts[0] to parts[1] else null
+        }.toMap(),
+        checkLibraryOnLaunch = this[KEY_CHECK_LIBRARY] ?: true,
+        confirmBeforeDeleteFiles = this[KEY_CONFIRM_DELETE] ?: true,
+        autoCoverFromFirstFrame = this[KEY_AUTO_COVER] ?: true,
+    ).sanitized()
+
+    val settings: Flow<Settings> = store.data.map { it.toSettings() }
 
     suspend fun current(): Settings = settings.first()
 
     suspend fun update(transform: (Settings) -> Settings) {
-        val next = transform(current()).sanitized()
+        // Transform INSIDE the edit transaction (guard-audit H4):
+        // reading current() outside and writing a full snapshot
+        // after let concurrent updates clobber each other.
         store.edit { prefs ->
+            val next = transform(prefs.toSettings()).sanitized()
             prefs[KEY_DEFAULT_PRESET] = next.defaultPreset.name
             prefs[KEY_DEFAULT_STEP_BUDGET] = next.defaultStepBudget
             prefs[KEY_RESOLUTION_SCALE] = next.resolutionScale
@@ -135,7 +145,9 @@ class SettingsRepository(context: Context) {
         store.data.map { prefs ->
             val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
             prefs[KEY_RECENT_EXES].orEmpty().mapNotNull { entry ->
-                val sep = entry.lastIndexOf('|')
+                // Separator is the FIRST '|' (epoch prefix never
+                // contains it); paths may legitimately contain '|'.
+                val sep = entry.indexOf('|')
                 if (sep <= 0) null
                 else {
                     val at = entry.substring(0, sep).toLongOrNull() ?: return@mapNotNull null
@@ -153,7 +165,7 @@ class SettingsRepository(context: Context) {
         val cutoff = now - RECENT_WINDOW_MS
         store.edit { prefs ->
             val kept = prefs[KEY_RECENT_EXES].orEmpty().mapNotNull { entry ->
-                val sep = entry.lastIndexOf('|')
+                val sep = entry.indexOf('|')
                 if (sep <= 0) null else entry.substring(sep + 1) to
                     (entry.substring(0, sep).toLongOrNull() ?: 0L)
             }.filter { it.second >= cutoff && it.first != path }

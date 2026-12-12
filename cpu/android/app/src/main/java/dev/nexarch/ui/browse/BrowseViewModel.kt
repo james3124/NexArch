@@ -39,8 +39,13 @@ class BrowseViewModel(private val savedStateHandle: SavedStateHandle) : ViewMode
     var truncated by mutableStateOf(false)
         private set
 
+    var loading by mutableStateOf(false)
+        private set
+
     var sortMode by mutableStateOf(BrowseSort.NAME)
         private set
+
+    private var loadJob: kotlinx.coroutines.Job? = null
 
     init {
         load()
@@ -52,8 +57,14 @@ class BrowseViewModel(private val savedStateHandle: SavedStateHandle) : ViewMode
     }
 
     fun open(dir: File) {
+        if (!dir.isDirectory) {
+            error = "Cannot open this folder"
+            entries = emptyList()
+            return
+        }
         currentDir = dir
         savedStateHandle["browse_path"] = dir.absolutePath
+        entries = emptyList()
         load()
     }
 
@@ -70,19 +81,34 @@ class BrowseViewModel(private val savedStateHandle: SavedStateHandle) : ViewMode
 
     fun createFolder(name: String): Boolean {
         val clean = name.trim().trim('/').trim('\\')
-        if (clean.isEmpty() || clean.contains('/') || clean.contains('\\')) return false
+        if (clean.isEmpty() || clean.contains('/') || clean.contains('\\')) {
+            error = "Invalid folder name"
+            return false
+        }
         val created = runCatching { File(currentDir, clean).mkdirs() }.getOrDefault(false)
-        if (created) load()
+        if (created) {
+            load()
+        } else {
+            error = "Couldn't create that folder"
+        }
         return created
     }
 
     private fun load() {
         val dir = currentDir
         val mode = sortMode
-        viewModelScope.launch {
+        // Generation guard (import-audit #7): cancel the previous
+        // load so a slow older listing can never overwrite a newer one.
+        loadJob?.cancel()
+        loading = true
+        loadJob = viewModelScope.launch {
+            try {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val all = dir.listFiles()?.toList() ?: emptyList()
+                    // null listFiles (denied/unmounted/deleted) is an
+                    // ERROR, not a successful empty listing.
+                    val all = dir.listFiles()?.toList()
+                        ?: throw IllegalStateException("Cannot open this folder")
                     val sorted = when (mode) {
                         BrowseSort.NAME -> all.sortedWith(
                             compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() },
@@ -109,6 +135,9 @@ class BrowseViewModel(private val savedStateHandle: SavedStateHandle) : ViewMode
                     error = it.message ?: "Cannot open this folder"
                 },
             )
+            } finally {
+                loading = false
+            }
         }
     }
 

@@ -70,24 +70,41 @@ class LibraryViewModel(
     /** Unregister only; files untouched (§7.1 long-press menu). */
     fun removeGame(gameId: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { repo.remove(gameId) }
+            runCatching {
+                withContext(Dispatchers.IO) { repo.remove(gameId) }
+            }.onFailure { error ->
+                dev.nexarch.util.ShellLog.log("library", "remove failed: ${error.message}")
+            }
         }
     }
 
     fun registerFolder(path: String) {
         viewModelScope.launch {
-            val game = withContext(Dispatchers.IO) {
-                repo.registerFolder(File(path))
+            val game = runCatching {
+                withContext(Dispatchers.IO) { repo.registerFolder(File(path)) }
+            }.getOrNull() ?: run {
+                dev.nexarch.util.ShellLog.log("library", "registerFolder failed for $path")
+                return@launch
             }
             onRegistered?.invoke(game)
         }
     }
 
+    private var refreshJob: Job? = null
+
     fun refresh() {
-        viewModelScope.launch {
+        // Single-flight (guard-audit): overlapping sweeps raced the
+        // refreshing flag and each other's upserts.
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             refreshing = true
-            withContext(Dispatchers.IO) { repo.refreshStates() }
-            refreshing = false
+            try {
+                withContext(Dispatchers.IO) { repo.refreshStates() }
+            } catch (e: Exception) {
+                dev.nexarch.util.ShellLog.log("library", "refresh failed: ${e.message}")
+            } finally {
+                refreshing = false
+            }
         }
     }
 

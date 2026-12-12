@@ -194,7 +194,10 @@ pub const fn align_up(value: u64, alignment: u64) -> u64 {
     if rem == 0 {
         value
     } else {
-        value + (alignment - rem)
+        // Saturating (windows-review HIGH-2): guest-controlled sizes near
+        // u64::MAX otherwise panic in debug / wrap in release. Callers
+        // validate ranges with checked arithmetic afterwards.
+        value.saturating_add(alignment - rem)
     }
 }
 

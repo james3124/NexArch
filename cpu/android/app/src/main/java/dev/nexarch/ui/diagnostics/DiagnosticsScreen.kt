@@ -95,42 +95,73 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
         }
     }
 
+    val snackbarHostState = androidx.compose.material3.rememberSnackbarHostState()
+    // Export snapshot captured at click time (guard-audit): mixing
+    // one game's sessions with another's profile/logs is impossible.
+    var pendingExportGame by remember { mutableStateOf<Game?>(null) }
+    var pendingExportSessions by remember { mutableStateOf(emptyList<PlaySession>()) }
+
+    fun reportExportFailure(error: Throwable) {
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                "Export failed: ${error.message ?: error.javaClass.simpleName}",
+            )
+        }
+    }
+
     val saveDocLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
         if (uri != null) {
+            val exportGame = pendingExportGame
+            val exportSessions = pendingExportSessions
             scope.launch(Dispatchers.IO) {
-                val outDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
-                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-                val name = (selectedGame?.title ?: "all-games")
-                    .replace(Regex("[^A-Za-z0-9_-]"), "_")
-                val bundle = File(outDir, "$name-diagnostics-$stamp.zip")
-                container.diagnosticsStore.exportBundle(selectedGame, sessions, bundle)
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    bundle.inputStream().copyTo(out)
+                val result = runCatching {
+                    val outDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+                    // Cache hygiene: drop previous bundles first.
+                    outDir.listFiles()?.forEach { it.delete() }
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                    val name = (exportGame?.title ?: "all-games")
+                        .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                    val bundle = File(outDir, "$name-diagnostics-$stamp.zip")
+                    container.diagnosticsStore.exportBundle(exportGame, exportSessions, bundle)
+                    val out =
+                        context.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("destination stream unavailable")
+                    out.use { stream -> bundle.inputStream().copyTo(stream) }
                 }
+                result.exceptionOrNull()?.let { reportExportFailure(it) }
             }
         }
     }
 
     fun exportBundle() {
+        val exportGame = selectedGame
+        val exportSessions = sessions
         scope.launch(Dispatchers.IO) {
-            val outDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
-            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-            val name = (selectedGame?.title ?: "all-games").replace(Regex("[^A-Za-z0-9_-]"), "_")
-            val out = File(outDir, "$name-diagnostics-$stamp.zip")
-            container.diagnosticsStore.exportBundle(selectedGame, sessions, out)
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/zip"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val result = runCatching {
+                val outDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+                outDir.listFiles()?.forEach { it.delete() }
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                val name = (exportGame?.title ?: "all-games").replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val out = File(outDir, "$name-diagnostics-$stamp.zip")
+                container.diagnosticsStore.exportBundle(exportGame, exportSessions, out)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share diagnostics"))
             }
-            context.startActivity(Intent.createChooser(intent, "Share diagnostics"))
+            result.exceptionOrNull()?.let { reportExportFailure(it) }
         }
     }
 
     Scaffold(
+        snackbarHost = {
+            androidx.compose.material3.SnackbarHost(snackbarHostState)
+        },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.details_diagnostics)) },
@@ -140,6 +171,8 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
                 actions = {
                     TextButton(
                         onClick = {
+                            pendingExportGame = selectedGame
+                            pendingExportSessions = sessions
                             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
                                 .format(Date())
                             val base = (selectedGame?.title ?: "all-games")
@@ -159,8 +192,8 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
         ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = Dimens.maxContentWidth)
+                .fillMaxWidth()
                 .padding(horizontal = Dimens.screenPadding),
         ) {
             if (games.isNotEmpty()) {
@@ -229,23 +262,42 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
     }
 
     if (confirmClear) {
-        val clearAll = selectedGame == null
+        // Scope follows user INTENT (guard-audit): "all" only when the
+        // user actually picked All Games; a stale/deleted gameId is a
+        // no-op, never an all-games wipe.
+        val staleSelection = selectedGameId != null && selectedGame == null && games.isNotEmpty()
+        val clearAll = selectedGameId == null && userPicked
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = {
-                Text(if (clearAll) "Clear all logs?" else "Clear logs for this game?")
+                Text(
+                    stringResource(
+                        if (staleSelection) {
+                            R.string.diagnostics_game_not_found
+                        } else if (clearAll) {
+                            R.string.diagnostics_clear_all_title
+                        } else {
+                            R.string.diagnostics_clear_game_title
+                        },
+                    ),
+                )
             },
             text = {
                 Text(
-                    if (clearAll) {
-                        "Session logs for every game in your library will be deleted."
-                    } else {
-                        "All session logs in the game's .nexarch folder will be deleted."
-                    },
+                    stringResource(
+                        if (staleSelection) {
+                            R.string.diagnostics_game_not_found
+                        } else if (clearAll) {
+                            R.string.diagnostics_clear_all_body
+                        } else {
+                            R.string.diagnostics_clear_game_body
+                        },
+                    ),
                 )
             },
             confirmButton = {
                 TextButton(
+                    enabled = !staleSelection,
                     onClick = {
                         confirmClear = false
                         val folders = if (clearAll) {
@@ -284,6 +336,7 @@ private fun SessionDetailDialog(
     var logText by remember(session.id) { mutableStateOf("") }
     var nextChunkStart by remember(session.id) { mutableStateOf<Long?>(null) }
     var hasEarlier by remember(session.id) { mutableStateOf(false) }
+    var loadingMore by remember(session.id) { mutableStateOf(false) }
     val dialogScope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(session.id, folder) {
         val loaded = withContext(Dispatchers.IO) { readChunkEndingAt(logFile, null) }
@@ -312,7 +365,10 @@ private fun SessionDetailDialog(
                 )
                 if (hasEarlier) {
                     TextButton(
+                        enabled = !loadingMore,
                         onClick = {
+                            if (loadingMore) return@TextButton
+                            loadingMore = true
                             val end = nextChunkStart
                             dialogScope.launch(Dispatchers.IO) {
                                 val (older, start) = readChunkEndingAt(logFile, end)
@@ -321,6 +377,7 @@ private fun SessionDetailDialog(
                                 logText = (older + logText).takeLast(512 * 1024)
                                 nextChunkStart = start
                                 hasEarlier = start > 0
+                                loadingMore = false
                             }
                         },
                     ) { Text(stringResource(R.string.diagnostics_load_earlier_log)) }

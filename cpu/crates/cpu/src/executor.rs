@@ -3873,8 +3873,13 @@ impl<M: GuestMemory> Executor<M> {
                 } else {
                     (0, 1, 2)
                 };
+                // imm[2:0] offset; sums read 4 bytes at imm and
+                // 8+imm within each 64-bit half, so the architected
+                // range is 0..=4 (imm[7:3] reserved). Clamp: imm>=5
+                // would index past the 16-byte operand (reviewer-
+                // verified host panic).
                 let imm = match ops.get(ii) {
-                    Some(Operand::Imm(v)) => (*v & 7) as usize,
+                    Some(Operand::Imm(v)) => ((*v & 7) as usize).min(4),
                     _ => 0,
                 };
                 let compute = |a: u128, b: u128| -> u128 {
@@ -5661,12 +5666,15 @@ impl<M: GuestMemory> Executor<M> {
                             (a & !0xffff_ffffu128) | low
                         }
                         _ => {
+                            // CMPSD scalar: low 64 = mask, upper 64
+                            // preserved from dest operand (mirror of
+                            // CMPSS above; mask was inverted here).
                             let low = if eval64(lane64(a, 0), lane64(b, 0)) {
                                 0xffff_ffff_ffff_ffffu128
                             } else {
                                 0
                             };
-                            (a & 0xffff_ffff_ffff_ffffu128) | (low << 64 >> 64)
+                            (a & !0xffff_ffff_ffff_ffffu128) | low
                         }
                     }
                 };
@@ -5774,16 +5782,18 @@ impl<M: GuestMemory> Executor<M> {
                             out
                         }
                         Opcode::Packusdw => {
+                            // Signed dword -> unsigned word saturating
+                            // to 0..=65535 (was byte-clamped to 255:
+                            // reviewer-verified wrong results).
                             let mut out = 0u128;
                             for i in 0..8 {
-                                let (v, src) = if i < 4 {
-                                    (lane(a, i, 4) as u32 as i32, a)
+                                let v = if i < 4 {
+                                    lane(a, i, 4) as u32 as i32
                                 } else {
-                                    (lane(b, i - 4, 4) as u32 as i32, b)
+                                    lane(b, i - 4, 4) as u32 as i32
                                 };
-                                let _ = src;
-                                let clamped = v.clamp(0, 255) as u8;
-                                out = put(out, i, 1, u128::from(clamped));
+                                let clamped = v.clamp(0, 65535) as u16;
+                                out = put(out, i, 2, u128::from(clamped));
                             }
                             out
                         }

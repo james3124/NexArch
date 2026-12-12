@@ -22,12 +22,22 @@ class SettingsViewModel(private val repo: SettingsRepository) : ViewModel() {
 
     init {
         viewModelScope.launch {
-            repo.settings.collect { _settings.value = it }
+            // Contained (guard-audit M2): a DataStore failure must not
+            // kill the collector silently or crash via viewModelScope.
+            runCatching {
+                repo.settings.collect { _settings.value = it }
+            }.onFailure { error ->
+                dev.nexarch.util.ShellLog.log("settings", "collect failed: ${error.message}")
+            }
         }
     }
 
     fun update(transform: (Settings) -> Settings) {
-        viewModelScope.launch { repo.update(transform) }
+        viewModelScope.launch {
+            runCatching { repo.update(transform) }.onFailure { error ->
+                dev.nexarch.util.ShellLog.log("settings", "update failed: ${error.message}")
+            }
+        }
     }
 
 }

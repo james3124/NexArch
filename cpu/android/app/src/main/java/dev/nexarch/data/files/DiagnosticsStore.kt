@@ -44,12 +44,19 @@ class DiagnosticsStore(
         return File(dir, "session-$startedAt.log")
     }
 
-    /** Copy a session log to `last-session.log` for quick access (§16.2). */
+    /** Copy a session log to `last-session.log` for quick access (§16.2).
+     *  Atomic via temp+rename: a crash mid-copy must not truncate it. */
     fun markLastSession(folder: File, startedAt: Long) {
         runCatching {
             val source = sessionLogFile(folder, startedAt)
             if (source.isFile) {
-                source.copyTo(File(source.parentFile, "last-session.log"), overwrite = true)
+                val target = File(source.parentFile, "last-session.log")
+                val tmp = File(source.parentFile, "last-session.log.tmp")
+                source.copyTo(tmp, overwrite = true)
+                if (!tmp.renameTo(target)) {
+                    source.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
             }
         }
     }
@@ -78,15 +85,20 @@ class DiagnosticsStore(
         outFile: File,
     ): File {
         outFile.parentFile?.mkdirs()
-        ZipOutputStream(outFile.outputStream().buffered()).use { zip ->
+        // Atomic publish (data-review #11): build beside the target
+        // and rename on success, so a mid-export failure never leaves
+        // a partial bundle (or destroys a previous good one).
+        val tmpFile = File(outFile.parentFile, outFile.name + ".tmp")
+        tmpFile.delete()
+        ZipOutputStream(tmpFile.outputStream().buffered()).use { zip ->
             zip.putNextEntry(ZipEntry("sessions.json"))
             zip.write(sessionsJson(sessions).toByteArray(Charsets.UTF_8))
             zip.closeEntry()
 
             val profileFile = game?.folderPath?.let { File(File(it, GameProfileStore.SIDECAR_DIR), GameProfileStore.PROFILE_FILE) }
-            if (profileFile != null && profileFile.isFile) {
+            if (profileFile != null && profileFile.isFile && profileFile.length() <= MAX_PROFILE_BYTES) {
                 zip.putNextEntry(ZipEntry("profile.json"))
-                zip.write(profileFile.readBytes())
+                profileFile.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
 
@@ -129,11 +141,16 @@ class DiagnosticsStore(
             zip.write(README_TEXT.toByteArray(Charsets.UTF_8))
             zip.closeEntry()
         }
+        if (!tmpFile.renameTo(outFile)) {
+            tmpFile.copyTo(outFile, overwrite = true)
+            tmpFile.delete()
+        }
         return outFile
     }
 
     companion object {
         private const val MAX_LOG_BYTES = 10L * 1024 * 1024
+        private const val MAX_PROFILE_BYTES = 1024L * 1024L
 
         internal fun deviceInfo(context: Context): String {
             val versionName = runCatching {

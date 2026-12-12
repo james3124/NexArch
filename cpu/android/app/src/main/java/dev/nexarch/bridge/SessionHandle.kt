@@ -86,7 +86,12 @@ object SessionHandle {
     fun guestExitCode(): Int =
         runCatching { NexBridge.nativeGuestExitCode() }.getOrDefault(-1)
 
-    fun error(): SessionError = SessionError.fromCode(lastError(), guestExitCode())
+    fun error(): SessionError =
+        if (!NexBridge.available) {
+            SessionError.Internal()
+        } else {
+            SessionError.fromCode(lastError(), guestExitCode())
+        }
 
     /** User-facing text for a bridge error code (Appendix A.2). */
     fun errorMessage(code: Int): String = SessionError.fromCode(code).userMessage

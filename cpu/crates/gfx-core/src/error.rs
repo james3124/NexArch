@@ -13,6 +13,11 @@ pub enum GfxError {
     BudgetExceeded { requested: usize, cap: usize },
     /// The native window/surface went away (usually `surfaceDestroyed`).
     SurfaceLost,
+    /// A transient failure the caller may retry on a later frame
+    /// (e.g. the window is still configuring). Distinct from
+    /// `SurfaceLost`: the surface is NOT lost and must not be
+    /// treated as permanently gone (bridge-review S7).
+    Transient,
     /// A frame was presented twice or a frame was dropped incorrectly.
     FrameInProgress,
     /// A requested feature is unavailable on this build/target.
@@ -32,6 +37,7 @@ impl fmt::Display for GfxError {
                 write!(f, "budget exceeded: requested {requested} bytes, cap {cap}")
             }
             Self::SurfaceLost => f.write_str("surface lost"),
+            Self::Transient => f.write_str("transient failure (retry next frame)"),
             Self::FrameInProgress => f.write_str("frame already in progress"),
             Self::Unsupported(s) => write!(f, "unsupported: {s}"),
             Self::Io(s) => write!(f, "io error: {s}"),

@@ -61,7 +61,12 @@ object LaunchFactory {
             args = profile.args,
             env = (globalEnv + profile.env).filterKeys { ENV_KEY_REGEX.matches(it) },
             resolutionScale = profile.resolutionScale,
-        ).copy(stepBudget = profile.stepBudget, logLevel = logLevel)
+        ).copy(
+            // Defensive clamp at the composer (guard-audit domain #8):
+            // an unsanitized profile must not put NaN/huge values on the wire.
+            stepBudget = profile.stepBudget.coerceIn(1_000, 500_000),
+            logLevel = logLevel,
+        )
 
     fun build(
         game: Game,
@@ -73,12 +78,38 @@ object LaunchFactory {
         val dir = File(game.folderPath).let {
             runCatching { it.canonicalFile }.getOrDefault(it)
         }
-        val exePath = File(dir, game.exeRelPath).let {
+        val exeFile = File(dir, game.exeRelPath).let {
             runCatching { it.canonicalFile }.getOrDefault(it)
-        }.absolutePath
-        fun expand(raw: String): String = raw
-            .replace("%EXE%", exePath)
-            .replace("%DIR%", dir.absolutePath)
+        }
+        // Containment (guard-audit domain #8): a corrupt/hostile
+        // exeRelPath (absolute, or escaping via ..) must not launch
+        // outside the residing folder. relativeTo throws when the
+        // canonical path escapes; fall back to the bare file name
+        // inside the folder (bridge load fails cleanly if absent).
+        val exePath = runCatching {
+            File(dir, exeFile.relativeTo(dir).path).absolutePath
+        }.getOrDefault(File(dir, File(game.exeRelPath).name).absolutePath)
+        // Single-pass expansion: sequential replace() would re-scan
+        // the inserted exe path for %DIR% and corrupt folders that
+        // literally contain "%DIR%".
+        fun expand(raw: String): String {
+            val out = StringBuilder()
+            var i = 0
+            while (i < raw.length) {
+                when {
+                    raw.startsWith("%EXE%", i) -> {
+                        out.append(exePath); i += 5
+                    }
+                    raw.startsWith("%DIR%", i) -> {
+                        out.append(dir.absolutePath); i += 5
+                    }
+                    else -> {
+                        out.append(raw[i]); i++
+                    }
+                }
+            }
+            return out.toString()
+        }
         return SessionParams(
             exe = exePath,
             workdir = dir.absolutePath,
@@ -87,7 +118,11 @@ object LaunchFactory {
             env = env.filterKeys { ENV_KEY_REGEX.matches(it) },
             presetCode = preset.code,
             stepBudget = preset.stepsPerFrame,
-            resolutionScale = resolutionScale,
+            resolutionScale = if (resolutionScale.isFinite()) {
+                resolutionScale.coerceIn(0.25f, 1.0f)
+            } else {
+                1.0f
+            },
         )
     }
 }

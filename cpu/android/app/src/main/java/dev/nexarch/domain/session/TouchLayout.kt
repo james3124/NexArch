@@ -19,9 +19,12 @@ data class TouchControl(
     val scanCode: Int = 0x1C, // Enter
 ) {
     fun clamped(): TouchControl = copy(
-        x = x.coerceIn(0f, 1f),
-        y = y.coerceIn(0f, 1f),
-        scale = scale.coerceIn(0.6f, 1.6f),
+        // NaN guard (guard-audit domain #3): NaN.coerceIn stays NaN
+        // and JSONObject.put throws on serialization.
+        x = if (x.isFinite()) x.coerceIn(0f, 1f) else 0.5f,
+        y = if (y.isFinite()) y.coerceIn(0f, 1f) else 0.5f,
+        scale = if (scale.isFinite()) scale.coerceIn(0.6f, 1.6f) else 1.0f,
+        scanCode = scanCode.coerceIn(0, 0xFF),
     )
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -64,7 +67,13 @@ data class TouchLayout(val controls: List<TouchControl> = emptyList()) {
     companion object {
         fun fromJson(text: String): TouchLayout = runCatching {
             val array = JSONObject(text).optJSONArray("controls") ?: JSONArray()
-            TouchLayout(List(array.length()) { TouchControl.fromJson(array.getJSONObject(it)) })
+            // Per-element salvage (guard-audit domain #9): one
+            // malformed element must not discard the whole layout.
+            val controls = List(array.length()) { index ->
+                runCatching { TouchControl.fromJson(array.getJSONObject(index)) }
+                    .getOrNull()
+            }.filterNotNull()
+            TouchLayout(controls)
         }.getOrDefault(TouchLayout())
 
         fun defaultsFor(engine: EngineKind): TouchLayout = when (engine) {

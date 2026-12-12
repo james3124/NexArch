@@ -8,6 +8,9 @@ import dev.nexarch.data.files.GameProfileStore
 import dev.nexarch.data.library.LibraryRepositoryImpl
 import dev.nexarch.data.settings.SettingsRepository
 import dev.nexarch.domain.library.LibraryRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -15,6 +18,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * [NexArchApplication]; screens pull repositories from here.
  */
 class AppContainer(context: Application) {
+    /** Process-lifetime scope for fire-and-forget completions that
+     *  must survive destination pops (recents recording, library-root
+     *  adds) — composition scopes cancel those mid-flight. */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val database: NexDatabase = NexDatabase.get(context)
     val profileStore = GameProfileStore()
     val coverStore = CoverStore()
@@ -36,6 +44,9 @@ class AppContainer(context: Application) {
     /** Folder picked in the browser's "Add to library" action; the
      *  import wizard consumes and clears it (§9.2). */
     val pendingImportFolder = MutableStateFlow<String?>(null)
+
+    /** Exe file name pre-selected from the browser's Add action. */
+    val pendingImportExe = MutableStateFlow<String?>(null)
 
     /** True when the previous run died uncleanly (§16.5); the
      *  NavHost shows a one-time recovery dialog and clears it. */

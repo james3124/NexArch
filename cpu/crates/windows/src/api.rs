@@ -10136,12 +10136,25 @@ impl Win32 {
 
     fn read_bytes(&self, address: u64, length: u64) -> Result<Vec<u8>> {
         let len = usize::try_from(length).map_err(|_| NexError::InvalidAddress(address))?;
+        // Chunked validated read (HIGH-1): the old code reserved the
+        // full guest length BEFORE validating the range, so an invalid
+        // pointer with a huge length forced a multi-GB host allocation
+        // (reachable via pipe WriteFile / RegSetValueEx / BCrypt).
+        // Reading 64 KiB at a time validates each page of guest memory
+        // before committing host memory for it.
+        const CHUNK: usize = 64 * 1024;
         let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(len)
-            .map_err(|_| NexError::OutOfMemory)?;
-        bytes.resize(len, 0);
-        self.memory.read(address, &mut bytes)?;
+        let mut offset = 0usize;
+        while offset < len {
+            let count = CHUNK.min(len - offset);
+            let at = address
+                .checked_add(offset as u64)
+                .ok_or(NexError::InvalidAddress(address))?;
+            let mut buf = vec![0u8; count];
+            self.memory.read(at, &mut buf)?;
+            bytes.extend_from_slice(&buf);
+            offset += count;
+        }
         Ok(bytes)
     }
 

@@ -1,5 +1,6 @@
 package dev.nexarch.ui.components
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,8 +68,12 @@ fun ChoiceRow(
 ) {
     Column(modifier = Modifier.padding(vertical = Dimens.spacingSm)) {
         Text(title, style = MaterialTheme.typography.bodyMedium)
+        // Horizontally scrollable (guard-audit L2): long option sets
+        // ("Medium · 60k" ×4) overflow narrow screens in a bare Row.
         Row(
-            modifier = Modifier.padding(top = Dimens.spacingXs),
+            modifier = Modifier
+                .padding(top = Dimens.spacingXs)
+                .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacingSm),
         ) {
             options.forEachIndexed { index, label ->

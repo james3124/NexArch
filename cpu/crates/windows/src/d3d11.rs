@@ -690,7 +690,16 @@ fn arg(args: &[u64], index: usize) -> u64 {
     args.get(index).copied().unwrap_or(0)
 }
 
+/// Upper bound for guest-supplied bind slot indices (HIGH-1): real
+/// D3D11 stages bind at most 128 shader-resource views; anything at
+/// or beyond this cap is dropped instead of resizing host vectors to
+/// guest-controlled sizes (e.g. `VSSetConstantBuffers(0xFFFFFFFF)`).
+const MAX_BIND_SLOT: usize = 256;
+
 fn set_slot<T: Clone + Default>(slots: &mut Vec<T>, index: usize, value: T) {
+    if index >= MAX_BIND_SLOT {
+        return;
+    }
     if slots.len() <= index {
         slots.resize(index + 1, T::default());
     }
@@ -1121,7 +1130,9 @@ fn device_create_shader(win32: &mut Win32, args: &[u64], kind: ComKind) -> u64 {
     let this = arg(args, 0);
     let bytecode = arg(args, 1);
     let length = arg(args, 2);
-    let out = arg(args, 5);
+    // (this, bytecode, length, pClassLinkage, ppShaderOut): out is
+    // arg 4 — arg 5 made every shader creation return E_POINTER.
+    let out = arg(args, 4);
     if out == 0 {
         return E_POINTER;
     }
@@ -1206,7 +1217,9 @@ fn device_create_geometry_shader_with_stream_output(
     let decls_ptr = arg(args, 3);
     let count = (arg(args, 4) as usize).min(64);
     let strides_out = arg(args, 5);
-    let out = arg(args, 9);
+    // (this, bytecode, length, decls, count, strides,
+    //  rasterizedStream, ppGeometryShader): out is arg 7.
+    let out = arg(args, 7);
     if out == 0 {
         return E_POINTER;
     }
@@ -5212,6 +5225,47 @@ fn dxgi_device_get_gpu_thread_priority(win32: &mut Win32, args: &[u64]) -> u64 {
     S_OK
 }
 
+/// `IDXGIFactory::CreateSoftwareAdapter` — no software rasterizer
+/// adapter exists in this backend.
+fn factory_create_software_adapter(_win32: &mut Win32, _args: &[u64]) -> u64 {
+    DXGI_ERROR_UNSUPPORTED
+}
+
+/// `IDXGISwapChain::SetFullscreenState` — the surface is always
+/// windowed; accept and ignore so windowed-mode guests proceed.
+fn swapchain_set_fullscreen_state(_win32: &mut Win32, _args: &[u64]) -> u64 {
+    S_OK
+}
+
+/// `IDXGISwapChain::GetFullscreenState(pFullscreen, ppTarget)`.
+fn swapchain_get_fullscreen_state(win32: &mut Win32, args: &[u64]) -> u64 {
+    let fullscreen_out = arg(args, 1);
+    let target_out = arg(args, 2);
+    if fullscreen_out != 0 {
+        let _ = win32.memory.write_u32(fullscreen_out, 0);
+    }
+    if target_out != 0 {
+        write_ptr(win32, target_out, 0);
+    }
+    S_OK
+}
+
+/// `IDXGIResource::GetUsage` — no usage telemetry in this backend.
+fn dxgi_resource_get_usage(_win32: &mut Win32, _args: &[u64]) -> u64 {
+    E_NOTIMPL
+}
+
+/// `IDXGIResource::SetEvictionPriority` — accepted as a no-op hint.
+fn dxgi_resource_set_eviction_priority(_win32: &mut Win32, _args: &[u64]) -> u64 {
+    S_OK
+}
+
+/// `IDXGIResource::GetEvictionPriority`.
+fn dxgi_resource_get_eviction_priority(_win32: &mut Win32, _args: &[u64]) -> u64 {
+    E_NOTIMPL
+}
+
+#[allow(dead_code)]
 fn swapchain_get_device(win32: &mut Win32, args: &[u64]) -> u64 {
     let this = arg(args, 0);
     let out = arg(args, 2);
@@ -5865,6 +5919,7 @@ const FACTORY_METHODS: &[Method] = &[
     method(8, DXGI_MODULE, "IDXGIFactory::MakeWindowAssociation", factory_make_window_association),
     method(9, DXGI_MODULE, "IDXGIFactory::GetWindowAssociation", factory_get_window_association),
     method(10, DXGI_MODULE, "IDXGIFactory::CreateSwapChain", factory_create_swap_chain),
+    method(11, DXGI_MODULE, "IDXGIFactory::CreateSoftwareAdapter", factory_create_software_adapter),
     method(12, DXGI_MODULE, "IDXGIFactory1::EnumAdapters1", factory_enum_adapters),
 ];
 
@@ -5882,25 +5937,48 @@ const DXGI_DEVICE_METHODS: &[Method] = &[
     method(11, DXGI_MODULE, "IDXGIDevice::GetGPUThreadPriority", dxgi_device_get_gpu_thread_priority),
 ];
 
+// Header order after IDXGIObject (slots 3..6): Present(7), GetBuffer(8),
+// SetFullscreenState(9), GetFullscreenState(10), GetDesc(11),
+// ResizeBuffers(12), ResizeTarget(13), GetContainingOutput(14),
+// GetFrameStatistics(15), GetLastPresentCount(16). The old table
+// invented GetDevice at 7 (shifting Present) and omitted the
+// fullscreen pair (shifting GetDesc onward) — a guest Present landed
+// in GetBuffer and vice versa (HIGH-8).
 const SWAPCHAIN_METHODS: &[Method] = &[
-    method(7, DXGI_MODULE, "IDXGISwapChain::GetDevice", swapchain_get_device),
-    method(8, DXGI_MODULE, "IDXGISwapChain::Present", swapchain_present),
-    method(9, DXGI_MODULE, "IDXGISwapChain::GetBuffer", swapchain_get_buffer),
-    method(10, DXGI_MODULE, "IDXGISwapChain::GetDesc", swapchain_get_desc),
-    method(11, DXGI_MODULE, "IDXGISwapChain::ResizeBuffers", swapchain_resize_buffers),
-    method(12, DXGI_MODULE, "IDXGISwapChain::ResizeTarget", swapchain_resize_target),
-    method(13, DXGI_MODULE, "IDXGISwapChain::GetContainingOutput", swapchain_get_containing_output),
-    method(14, DXGI_MODULE, "IDXGISwapChain::GetFrameStatistics", swapchain_get_frame_statistics),
-    method(15, DXGI_MODULE, "IDXGISwapChain::GetLastPresentCount", swapchain_get_last_present_count),
+    method(7, DXGI_MODULE, "IDXGISwapChain::Present", swapchain_present),
+    method(8, DXGI_MODULE, "IDXGISwapChain::GetBuffer", swapchain_get_buffer),
+    method(9, DXGI_MODULE, "IDXGISwapChain::SetFullscreenState", swapchain_set_fullscreen_state),
+    method(10, DXGI_MODULE, "IDXGISwapChain::GetFullscreenState", swapchain_get_fullscreen_state),
+    method(11, DXGI_MODULE, "IDXGISwapChain::GetDesc", swapchain_get_desc),
+    method(12, DXGI_MODULE, "IDXGISwapChain::ResizeBuffers", swapchain_resize_buffers),
+    method(13, DXGI_MODULE, "IDXGISwapChain::ResizeTarget", swapchain_resize_target),
+    method(14, DXGI_MODULE, "IDXGISwapChain::GetContainingOutput", swapchain_get_containing_output),
+    method(15, DXGI_MODULE, "IDXGISwapChain::GetFrameStatistics", swapchain_get_frame_statistics),
+    method(16, DXGI_MODULE, "IDXGISwapChain::GetLastPresentCount", swapchain_get_last_present_count),
 ];
 
 const RESOURCE_METHODS: &[Method] = &[method(8, D3D11_MODULE, "ID3D11Resource::GetDesc", resource_get_desc)];
-const DXGI_RESOURCE_METHODS: &[Method] = &[method(
-    7,
-    DXGI_MODULE,
-    "IDXGIResource::GetSharedHandle",
-    resource_get_shared_handle,
-)];
+// Texture1D/2D/3D each hide Resource::GetDesc with their own slot 9
+// (HIGH-8): the previous 9-slot allocation left slot 9 reading zero
+// slack — a guest call to address 0.
+const TEXTURE1D_METHODS: &[Method] = &[
+    method(8, D3D11_MODULE, "ID3D11Resource::GetDesc", resource_get_desc),
+    method(9, D3D11_MODULE, "ID3D11Texture1D::GetDesc", resource_get_desc),
+];
+const TEXTURE2D_METHODS: &[Method] = &[
+    method(8, D3D11_MODULE, "ID3D11Resource::GetDesc", resource_get_desc),
+    method(9, D3D11_MODULE, "ID3D11Texture2D::GetDesc", resource_get_desc),
+];
+const TEXTURE3D_METHODS: &[Method] = &[
+    method(8, D3D11_MODULE, "ID3D11Resource::GetDesc", resource_get_desc),
+    method(9, D3D11_MODULE, "ID3D11Texture3D::GetDesc", resource_get_desc),
+];
+const DXGI_RESOURCE_METHODS: &[Method] = &[
+    method(7, DXGI_MODULE, "IDXGIResource::GetSharedHandle", resource_get_shared_handle),
+    method(8, DXGI_MODULE, "IDXGIResource::GetUsage", dxgi_resource_get_usage),
+    method(9, DXGI_MODULE, "IDXGIResource::SetEvictionPriority", dxgi_resource_set_eviction_priority),
+    method(10, DXGI_MODULE, "IDXGIResource::GetEvictionPriority", dxgi_resource_get_eviction_priority),
+];
 const VIEW_METHODS: &[Method] = &[method(8, D3D11_MODULE, "ID3D11View::GetResource", com_get_resource)];
 
 fn common_methods(kind: ComKind) -> &'static [Method] {
@@ -5922,9 +6000,10 @@ fn specific_methods(kind: ComKind) -> &'static [Method] {
         ComKind::Adapter => ADAPTER_METHODS,
         ComKind::DxgiDevice => DXGI_DEVICE_METHODS,
         ComKind::SwapChain => SWAPCHAIN_METHODS,
-        ComKind::Buffer | ComKind::Texture2D | ComKind::Texture1D | ComKind::Texture3D => {
-            RESOURCE_METHODS
-        }
+        ComKind::Buffer => RESOURCE_METHODS,
+        ComKind::Texture1D => TEXTURE1D_METHODS,
+        ComKind::Texture2D => TEXTURE2D_METHODS,
+        ComKind::Texture3D => TEXTURE3D_METHODS,
         ComKind::DxgiResource => DXGI_RESOURCE_METHODS,
         ComKind::RenderTargetView
         | ComKind::ShaderResourceView
@@ -5941,8 +6020,10 @@ fn slot_count(kind: ComKind) -> usize {
         ComKind::Factory => 25,
         ComKind::Adapter => 10,
         ComKind::DxgiDevice => 12,
-        ComKind::SwapChain => 16,
-        ComKind::Buffer | ComKind::Texture2D => 9,
+        ComKind::SwapChain => 17,
+        ComKind::DxgiResource => 11,
+        ComKind::Buffer => 9,
+        ComKind::Texture1D | ComKind::Texture2D | ComKind::Texture3D => 10,
         ComKind::VertexShader
         | ComKind::PixelShader
         | ComKind::InputLayout => 8,
@@ -6499,7 +6580,7 @@ mod tests {
         assert_eq!(
             w.call_address(
                 create,
-                &[device, bytecode, 16, decls, 2, strides, 0xffff_ffff, 0, 0, out]
+                &[device, bytecode, 16, decls, 2, strides, 0xffff_ffff, out]
             ),
             Some(S_OK)
         );
@@ -6515,12 +6596,12 @@ mod tests {
         // Plain GS / CS creation also succeeds.
         let create_gs = slot(&w, device, 13);
         assert_eq!(
-            w.call_address(create_gs, &[device, bytecode, 16, 0, 0, out]),
+            w.call_address(create_gs, &[device, bytecode, 16, 0, out]),
             Some(S_OK)
         );
         let create_cs = slot(&w, device, 18);
         assert_eq!(
-            w.call_address(create_cs, &[device, bytecode, 16, 0, 0, out]),
+            w.call_address(create_cs, &[device, bytecode, 16, 0, out]),
             Some(S_OK)
         );
         assert_ne!(w.memory.read_u64(out).unwrap(), 0);
@@ -6545,7 +6626,7 @@ mod tests {
         assert_eq!(
             w.call_address(
                 create_gs,
-                &[device, bytecode, 16, decls, 1, strides, 0xffff_ffff, 0, 0, gs_out]
+                &[device, bytecode, 16, decls, 1, strides, 0xffff_ffff, gs_out]
             ),
             Some(S_OK)
         );
@@ -6696,7 +6777,7 @@ mod tests {
         assert_eq!(
             w.call_address(
                 create_gs,
-                &[device, bytecode, blob.len() as u64, decls, 1, strides, 0xffff_ffff, 0, 0, gs_out]
+                &[device, bytecode, blob.len() as u64, decls, 1, strides, 0xffff_ffff, gs_out]
             ),
             Some(S_OK)
         );
@@ -6869,7 +6950,7 @@ mod tests {
         let cs_out = w.memory.allocate(8, Protect::ReadWrite).unwrap();
         let create_cs = slot(&w, device, 18);
         assert_eq!(
-            w.call_address(create_cs, &[device, bytecode, blob.len() as u64, 0, 0, cs_out]),
+            w.call_address(create_cs, &[device, bytecode, blob.len() as u64, 0, cs_out]),
             Some(S_OK)
         );
         let cs = w.memory.read_u64(cs_out).unwrap();
@@ -6945,7 +7026,7 @@ mod tests {
         let vs_out = w.memory.allocate(8, Protect::ReadWrite).unwrap();
         let create_vs = slot(&w, device, 12);
         assert_eq!(
-            w.call_address(create_vs, &[device, bytecode, blob.len() as u64, 0, 0, vs_out]),
+            w.call_address(create_vs, &[device, bytecode, blob.len() as u64, 0, vs_out]),
             Some(S_OK)
         );
         let vs = w.memory.read_u64(vs_out).unwrap();
@@ -7100,7 +7181,7 @@ mod tests {
         let cs_out = w.memory.allocate(8, Protect::ReadWrite).unwrap();
         let create_cs = slot(&w, device, 18);
         assert_eq!(
-            w.call_address(create_cs, &[device, bytecode, blob.len() as u64, 0, 0, cs_out]),
+            w.call_address(create_cs, &[device, bytecode, blob.len() as u64, 0, cs_out]),
             Some(S_OK)
         );
         let cs = w.memory.read_u64(cs_out).unwrap();
@@ -7219,11 +7300,11 @@ mod tests {
         let create_vs = slot(&w, device, 12);
         let create_ps = slot(&w, device, 15);
         assert_eq!(
-            w.call_address(create_vs, &[device, bytecode, 16, 0, 0, vs_out]),
+            w.call_address(create_vs, &[device, bytecode, 16, 0, vs_out]),
             Some(S_OK)
         );
         assert_eq!(
-            w.call_address(create_ps, &[device, bytecode, 16, 0, 0, ps_out]),
+            w.call_address(create_ps, &[device, bytecode, 16, 0, ps_out]),
             Some(S_OK)
         );
         let vs = w.memory.read_u64(vs_out).unwrap();
@@ -7523,19 +7604,19 @@ mod tests {
         let swapchain = w.memory.read_u64(swapchain_out).unwrap();
         let read_desc = w.memory.allocate(0x50, Protect::ReadWrite).unwrap();
         assert_eq!(
-            w.call_address(slot(&w, swapchain, 10), &[swapchain, read_desc]),
+            w.call_address(slot(&w, swapchain, 11), &[swapchain, read_desc]),
             Some(S_OK)
         );
         assert_eq!(w.memory.read_u32(read_desc).unwrap(), 32);
         assert_eq!(w.memory.read_u32(read_desc + 4).unwrap(), 16);
         let surface_out = w.memory.allocate(8, Protect::ReadWrite).unwrap();
         assert_eq!(
-            w.call_address(slot(&w, swapchain, 9), &[swapchain, 0, 0, surface_out]),
+            w.call_address(slot(&w, swapchain, 8), &[swapchain, 0, 0, surface_out]),
             Some(S_OK)
         );
         assert_ne!(w.memory.read_u64(surface_out).unwrap(), 0);
         assert_eq!(
-            w.call_address(slot(&w, swapchain, 8), &[swapchain, 1, 0]),
+            w.call_address(slot(&w, swapchain, 7), &[swapchain, 1, 0]),
             Some(S_OK)
         );
     }

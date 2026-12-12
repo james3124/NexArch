@@ -95,6 +95,15 @@ class ArchiveExtractor {
                                     output.write(buffer, 0, read)
                                     bytesDone += read
                                     entryBytes += read
+                                    // Mid-stream cap (data-review #5): a
+                                    // header understating entry size must
+                                    // not fill the volume before the
+                                    // end-of-entry check can fire.
+                                    if (entry.size >= 0 && entryBytes > entry.size) {
+                                        throw ExtractException(
+                                            ImportProblem.ExtractionUnsafe,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -142,25 +151,53 @@ class ArchiveExtractor {
     }
 
     private fun mergeInto(staging: File, destDir: File, cancelled: AtomicBoolean) {
+        // Per-file atomic merge (data-review #2/#6): each file is
+        // written to a sibling temp and renamed over the target, so
+        // a cancel/crash mid-merge never truncates the destination
+        // file it was replacing. Canonical containment is re-checked
+        // per target (a pre-existing symlinked dir in dest must not
+        // redirect writes outside it).
+        val destCanonical = destDir.canonicalPath
         staging.walkTopDown().forEach { staged ->
             if (cancelled.get()) throw ExtractCancelled()
             val relative = staged.relativeTo(staging)
             if (relative.path.isEmpty()) return@forEach
             val target = File(destDir, relative.path)
+            val targetCanonical = target.canonicalPath
+            if (targetCanonical != destCanonical &&
+                !targetCanonical.startsWith(destCanonical + File.separator)
+            ) {
+                throw ExtractException(ImportProblem.ExtractionUnsafe)
+            }
             if (staged.isDirectory) {
+                if (target.exists() && !target.isDirectory) {
+                    throw ExtractException(ImportProblem.ExtractionUnsafe)
+                }
                 target.mkdirs()
             } else if (staged.isFile) {
+                if (target.isDirectory) {
+                    throw ExtractException(ImportProblem.ExtractionUnsafe)
+                }
                 target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, target.name + ".nexarch-part")
+                tmp.delete()
                 staged.inputStream().use { input ->
-                    target.outputStream().use { output ->
+                    tmp.outputStream().use { output ->
                         val buffer = ByteArray(128 * 1024)
                         while (true) {
-                            if (cancelled.get()) throw ExtractCancelled()
+                            if (cancelled.get()) {
+                                tmp.delete()
+                                throw ExtractCancelled()
+                            }
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
                         }
                     }
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    throw ExtractException(ImportProblem.ExtractionUnsafe)
                 }
             }
         }

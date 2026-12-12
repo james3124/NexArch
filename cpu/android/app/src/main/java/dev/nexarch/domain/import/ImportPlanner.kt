@@ -80,7 +80,13 @@ object ImportPlanner {
             ImportCandidate(
                 file = file,
                 relPath = relativePath(folder, file),
-                pe = if (index < MAX_INSPECTED) PeInspector.inspect(file) else null,
+                // One malformed exe must never abort the whole plan
+                // (guard-audit domain #1/#5): uninspectable → pe=null.
+                pe = if (index < MAX_INSPECTED) {
+                    runCatching { PeInspector.inspect(file) }.getOrNull()
+                } else {
+                    null
+                },
             )
         }
         val candidates = rankCandidates(folder, inspected)
@@ -96,8 +102,12 @@ object ImportPlanner {
         }
 
         val warnings = mutableListOf<String>()
-        if (suggested?.pe?.machine == PeMachine.UNKNOWN) {
+        if (suggested != null && suggested.pe == null) {
+            warnings += "Selected executable couldn't be inspected — it may not run."
+        } else if (suggested?.pe?.machine == PeMachine.UNKNOWN) {
             warnings += "Executable architecture not recognized — it may not run."
+        } else if (suggested?.pe?.isDll == true) {
+            warnings += "Selected executable is a DLL, not a program — pick another if the game doesn't start."
         }
         if (approximate) {
             warnings += "Very large folder: totals are approximate."
@@ -161,7 +171,9 @@ object ImportPlanner {
         } catch (e: Exception) {
             problems += ImportProblem.UnsupportedArchive
         }
-        if (dest.exists() && (dest.listFiles()?.isNotEmpty() == true)) {
+        if (dest.exists() &&
+            (!dest.isDirectory || dest.listFiles()?.isNotEmpty() == true)
+        ) {
             problems += ImportProblem.DestinationExists
         }
         return ImportPlan(
@@ -179,29 +191,26 @@ object ImportPlanner {
     }
 
     /**
-     * Ranking (plan §8.3): root-level first, redist/DirectX and
-     * helper/installer names last, folder-name/product matches
-     * promoted, then alphabetical.
+     * Ranking (plan §8.3): redist/DirectX and helper/installer names
+     * globally last (guard-audit domain #4 — a root `unins000.exe`
+     * must never outrank the real exe in a subfolder), then
+     * root-level first, folder-name/product matches promoted, then
+     * alphabetical.
      */
     private fun rankCandidates(folder: File, candidates: List<ImportCandidate>): List<ImportCandidate> {
         val helpers = setOf("unins", "setup", "install", "vcredist", "dxsetup", "uninstall")
         val folderStem = folder.name.lowercase()
         return candidates.sortedWith(
-            compareBy<ImportCandidate> { relativeDepth(it.relPath) }
-                .thenBy { candidate ->
-                    val rel = candidate.relPath.lowercase()
-                    if (rel.startsWith("redist/") || "/redist/" in rel ||
-                        rel.startsWith("directx/") || "/directx/" in rel
-                    ) {
-                        1
-                    } else {
-                        0
-                    }
-                }
-                .thenBy { candidate ->
-                    val stem = candidate.file.nameWithoutExtension.lowercase()
-                    if (helpers.any { stem.startsWith(it) }) 1 else 0
-                }
+            compareBy<ImportCandidate> { candidate ->
+                val rel = candidate.relPath.lowercase()
+                val stem = candidate.file.nameWithoutExtension.lowercase()
+                val isRedist = rel.startsWith("redist/") || "/redist/" in rel ||
+                    rel.startsWith("directx/") || "/directx/" in rel ||
+                    rel.startsWith("vc_redist") || "/vc_redist" in rel
+                val isHelper = helpers.any { stem.startsWith(it) }
+                if (isRedist || isHelper) 1 else 0
+            }
+                .thenBy { relativeDepth(it.relPath) }
                 .thenBy { candidate ->
                     val stem = candidate.file.nameWithoutExtension.lowercase()
                     val product = candidate.pe?.productName?.lowercase().orEmpty()

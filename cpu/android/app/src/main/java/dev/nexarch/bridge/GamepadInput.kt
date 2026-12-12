@@ -55,8 +55,12 @@ object GamepadInput {
         var ly = 0f
         var rx = 0f
         var ry = 0f
+        // Analog trigger axes (from motion events); merged with the
+        // digital flags at send time so button-only pads don't flicker.
         var lt = 0f
         var rt = 0f
+        var digitalL2 = false
+        var digitalR2 = false
         var hatX = 0f
         var hatY = 0f
         var mask = 0
@@ -66,6 +70,10 @@ object GamepadInput {
     private val pads = mutableMapOf<Int, PadState>()
     private val slotByDevice = mutableMapOf<Int, Int>()
 
+    /** Devices denied a slot because all 4 XInput slots are taken;
+     *  they stay inert until disconnect/reconnect (no eviction thrash). */
+    private val blockedDevices = mutableSetOf<Int>()
+
     private fun isGamepadSource(source: Int): Boolean =
         source and InputDevice.SOURCE_GAMEPAD != 0 ||
             source and InputDevice.SOURCE_JOYSTICK != 0
@@ -73,13 +81,15 @@ object GamepadInput {
     /** Returns true when the event was consumed as gamepad input. */
     @Synchronized
     fun onKey(event: KeyEvent): Boolean {
-        if (!enabled) return true
+        // Disabled: don't consume — physical keyboards share this path
+        // and must fall through to nativeKey (play-audit HIGH).
+        if (!enabled) return false
         if (!isGamepadSource(event.source)) return false
         val state = pads.getOrPut(event.deviceId) { PadState() }
         val down = event.action == KeyEvent.ACTION_DOWN
         when (event.keyCode) {
-            KeyEvent.KEYCODE_BUTTON_L2 -> state.lt = if (down) 1f else 0f
-            KeyEvent.KEYCODE_BUTTON_R2 -> state.rt = if (down) 1f else 0f
+            KeyEvent.KEYCODE_BUTTON_L2 -> state.digitalL2 = down
+            KeyEvent.KEYCODE_BUTTON_R2 -> state.digitalR2 = down
             else -> {
                 val bit = when (event.keyCode) {
                     KeyEvent.KEYCODE_BUTTON_A -> XI_A
@@ -139,6 +149,7 @@ object GamepadInput {
     /** Zero a disconnected pad's guest state (§12.2). */
     @Synchronized
     fun onDeviceRemoved(deviceId: Int) {
+        blockedDevices.remove(deviceId)
         val slot = slotByDevice.remove(deviceId) ?: return
         pads.remove(deviceId)
         if (!NexBridge.available) return
@@ -147,22 +158,40 @@ object GamepadInput {
         )
     }
 
-    private fun slotFor(deviceId: Int): Int {
-        slotByDevice[deviceId]?.let { return it }
-        if (slotByDevice.size >= 4) {
-            // Evict the longest-lived mapping to free a slot, and
-            // zero the evicted pad's guest state first (§12.2).
-            val eldest = slotByDevice.keys.first()
-            val evictedSlot = slotByDevice.remove(eldest)
-            pads.remove(eldest)
-            if (evictedSlot != null && NexBridge.available) {
-                NexBridge.nativeGamepad(
-                    floatArrayOf(evictedSlot.toFloat(), 0f, 0f, 0f, 0f, 0f, 0f, 0f),
-                )
+    /**
+     * Zero every pad's guest state and clear local state. Call on
+     * session start and when gamepad input is disabled, so held
+     * buttons/triggers can never stick into the guest (bridge-audit).
+     */
+    @Synchronized
+    fun reset() {
+        if (NexBridge.available) {
+            slotByDevice.values.distinct().forEach { slot ->
+                runCatching {
+                    NexBridge.nativeGamepad(
+                        floatArrayOf(slot.toFloat(), 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+                    )
+                }
             }
         }
-        // First free slot (size-based allocation collides after a
-        // mid-range pad disconnects: {1,2} + new pad must not reuse 2).
+        pads.values.forEach { state ->
+            state.lx = 0f; state.ly = 0f; state.rx = 0f; state.ry = 0f
+            state.lt = 0f; state.rt = 0f
+            state.digitalL2 = false; state.digitalR2 = false
+            state.hatX = 0f; state.hatY = 0f
+            state.mask = 0; state.dirty = false
+        }
+    }
+
+    /** First free slot, or -1 when all 4 slots are taken (device is
+     *  marked blocked instead of evicting a live pad — no thrash). */
+    private fun slotFor(deviceId: Int): Int {
+        slotByDevice[deviceId]?.let { return it }
+        if (deviceId in blockedDevices) return -1
+        if (slotByDevice.size >= 4) {
+            blockedDevices += deviceId
+            return -1
+        }
         val used = slotByDevice.values.toSet()
         val slot = (0..3).first { it !in used }
         slotByDevice[deviceId] = slot
@@ -180,17 +209,25 @@ object GamepadInput {
 
         fun deadzone(value: Float): Float = if (abs(value) < 0.15f) 0f else value
 
-        NexBridge.nativeGamepad(
-            floatArrayOf(
-                slotFor(deviceId).toFloat(),
-                deadzone(state.lx),
-                deadzone(state.ly),
-                deadzone(state.rx),
-                deadzone(state.ry),
-                state.lt,
-                state.rt,
-                mask.toFloat(),
-            ),
-        )
+        val slot = slotFor(deviceId)
+        if (slot < 0) return
+        // Merge digital trigger buttons with analog axes so pads
+        // reporting only-button triggers don't flicker on motion.
+        val lt = maxOf(state.lt, if (state.digitalL2) 1f else 0f)
+        val rt = maxOf(state.rt, if (state.digitalR2) 1f else 0f)
+        runCatching {
+            NexBridge.nativeGamepad(
+                floatArrayOf(
+                    slot.toFloat(),
+                    deadzone(state.lx),
+                    deadzone(state.ly),
+                    deadzone(state.rx),
+                    deadzone(state.ry),
+                    lt,
+                    rt,
+                    mask.toFloat(),
+                ),
+            )
+        }
     }
 }

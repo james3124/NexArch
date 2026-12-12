@@ -1,9 +1,8 @@
 package dev.nexarch.data.db
 
 import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -14,7 +13,12 @@ interface GameDao {
     @Query("SELECT * FROM games WHERE id = :id")
     suspend fun byId(id: String): GameEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // @Upsert (INSERT … ON CONFLICT DO UPDATE), NOT REPLACE: REPLACE
+    // deletes the parent row first, firing play_sessions'
+    // ON DELETE SET NULL FK action and severing every session row's
+    // gameId on the first post-session update (data-review #1,
+    // SQLite-verified).
+    @Upsert
     suspend fun upsert(entity: GameEntity)
 
     @Query("DELETE FROM games WHERE id = :id")

@@ -40,10 +40,15 @@ data class Settings(
     fun sanitized(): Settings = copy(
         defaultStepBudget = defaultStepBudget.coerceIn(1_000, 500_000),
         // §15.1: resolution scale moves in 0.05 steps.
-        resolutionScale = (resolutionScale.coerceIn(0.25f, 1.0f) * 20).let {
-            (kotlin.math.round(it) / 20f).coerceIn(0.25f, 1.0f)
+        // NaN guard: Float.NaN.coerceIn returns NaN unchanged.
+        resolutionScale = if (resolutionScale.isFinite()) {
+            (resolutionScale.coerceIn(0.25f, 1.0f) * 20).let {
+                (kotlin.math.round(it) / 20f).coerceIn(0.25f, 1.0f)
+            }
+        } else {
+            1.0f
         },
-        audioVolume = audioVolume.coerceIn(0f, 1f),
+        audioVolume = if (audioVolume.isFinite()) audioVolume.coerceIn(0f, 1f) else 1.0f,
         hudRefreshMs = hudRefreshMs.coerceIn(100, 1_000),
         logKeepDays = logKeepDays.coerceIn(1, 365),
         confirmBeforeDeleteFiles = true,

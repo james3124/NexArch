@@ -23,11 +23,22 @@ fn main() {
     }
     println!("cargo:rustc-link-lib=nativewindow");
 
+    // Stub directory name per target ABI (the app ships arm64 only,
+    // but the crate should not break x86_64 emulator builds).
+    let abi_dir = if target.contains("aarch64") {
+        "aarch64-linux-android"
+    } else if target.contains("x86_64") {
+        "x86_64-linux-android"
+    } else if target.contains("armv7") || target.starts_with("arm") {
+        "arm-linux-androideabi"
+    } else {
+        return;
+    };
+
     // cargo-ndk exports the sysroot it resolved (CARGO_NDK_SYSROOT_PATH)
     // but not ANDROID_NDK_HOME; probe it first, then the usual vars.
     if let Ok(sysroot) = std::env::var("CARGO_NDK_SYSROOT_PATH") {
-        let stub_dir =
-            std::path::Path::new(&sysroot).join("usr/lib/aarch64-linux-android/26");
+        let stub_dir = std::path::Path::new(&sysroot).join(format!("usr/lib/{abi_dir}/26"));
         if stub_dir.join("libnativewindow.so").is_file() {
             println!("cargo:rustc-link-search=native={}", stub_dir.display());
             return;
@@ -41,9 +52,7 @@ fn main() {
     let prebuilt = std::path::Path::new(&ndk).join("toolchains/llvm/prebuilt");
     let Ok(hosts) = std::fs::read_dir(&prebuilt) else { return };
     for host in hosts.flatten() {
-        let stub_dir = host
-            .path()
-            .join("sysroot/usr/lib/aarch64-linux-android/26");
+        let stub_dir = host.path().join(format!("sysroot/usr/lib/{abi_dir}/26"));
         if stub_dir.join("libnativewindow.so").is_file() {
             println!("cargo:rustc-link-search=native={}", stub_dir.display());
             return;

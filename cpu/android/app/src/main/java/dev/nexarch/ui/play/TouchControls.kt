@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
@@ -25,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -87,7 +88,9 @@ fun TouchControlsEditor(
     onSave: (TouchLayout) -> Unit,
     onClose: () -> Unit,
 ) {
-    var controls by remember { mutableStateOf(initial.controls) }
+    // Keyed by initial: a profile reload (or a different game mounted
+    // into a still-composed editor) must not keep stale controls.
+    var controls by remember(initial) { mutableStateOf(initial.controls) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     val selected = controls.firstOrNull { it.id == selectedId }
     val selectedNow by rememberUpdatedState(selected)
@@ -155,7 +158,15 @@ fun TouchControlsEditor(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(Dimens.screenPadding)) {
+            // Scrollable panel (touch-audit): on short landscape
+            // heights the fixed panel covered the drag area and its
+            // selected-control row overflowed off-screen.
+            Column(
+                modifier = Modifier
+                    .padding(Dimens.screenPadding)
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+            ) {
                 Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacingSm)) {
                     Button(onClick = {
                         controls = controls + TouchControl(
@@ -219,18 +230,18 @@ fun TouchControlsEditor(
                                 }
                             }) { Text(stringResource(R.string.play_key_line, currentKey.second)) }
                         }
-                        var scaleValue by remember(selected.id) {
-                            mutableFloatStateOf(selected.scale)
-                        }
+                        // Value derived from the control itself
+                        // (touch-audit): a remember(selected.id) copy
+                        // went stale when pinch-to-scale changed the
+                        // scale behind the slider's back.
                         Slider(
-                            value = scaleValue,
-                            onValueChange = { scaleValue = it },
-                            valueRange = 0.6f..1.6f,
-                            onValueChangeFinished = {
+                            value = selected.scale,
+                            onValueChange = { newScale ->
                                 controls = controls.map {
-                                    if (it.id == selected.id) it.copy(scale = scaleValue) else it
+                                    if (it.id == selected.id) it.copy(scale = newScale) else it
                                 }
                             },
+                            valueRange = 0.6f..1.6f,
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(
@@ -267,6 +278,17 @@ private fun TouchControlView(
     onTapSelect: (() -> Unit)?,
 ) {
     val latestControl by rememberUpdatedState(control)
+    // Stick-up safety (touch-audit): if this control leaves the
+    // composition mid-drag (menu opens, mode switches, editor
+    // opens), detectDragGestures' cancel may never run — without
+    // this the guest mouse button stayed down forever.
+    val latestOnStickActive by rememberUpdatedState(onStickActive)
+    var stickDown by remember(control.id) { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(control.id) {
+        onDispose {
+            if (stickDown) latestOnStickActive(false)
+        }
+    }
     val sizeDp = 64.dp * control.scale
     val offsetX = with(androidx.compose.ui.platform.LocalDensity.current) {
         (maxWidthPx * control.x).toDp()
@@ -292,7 +314,11 @@ private fun TouchControlView(
                         Modifier
                     },
                 )
-                .pointerInput(control.id, control.kind, onDragTo != null) {
+                // Keys include scanCode + bounds (touch-audit): the
+                // gesture lambda captures both; without them a
+                // remapped key or a resize kept dispatching with the
+                // stale captured values prompting wrong-key input.
+                .pointerInput(control.id, control.kind, control.scanCode, onDragTo != null, maxWidthPx, maxHeightPx) {
                     if (onDragTo != null) {
                         // Editor (§7.6): one-finger drag repositions
                         // (pinch-to-scale is observed at the editor
@@ -322,9 +348,18 @@ private fun TouchControlView(
                     } else {
                         when (control.kind) {
                             TouchControlKind.STICK -> detectDragGestures(
-                                onDragStart = { onStickActive(true) },
-                                onDragEnd = { onStickActive(false) },
-                                onDragCancel = { onStickActive(false) },
+                                onDragStart = {
+                                    stickDown = true
+                                    onStickActive(true)
+                                },
+                                onDragEnd = {
+                                    stickDown = false
+                                    onStickActive(false)
+                                },
+                                onDragCancel = {
+                                    stickDown = false
+                                    onStickActive(false)
+                                },
                                 onDrag = { change, dragAmount ->
                                     onStickDelta(dragAmount.x, dragAmount.y)
                                     change.consume()

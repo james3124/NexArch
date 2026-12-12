@@ -399,9 +399,13 @@ const DIRECT3D_METHODS: &[Method] = &[
     (10, "IDirect3D9_CheckDeviceFormat", direct3d9_check_device_format, 6),
     (11, "IDirect3D9_CheckDeviceMultiSampleType", direct3d9_check_multi_sample_type, 6),
     (12, "IDirect3D9_CheckDepthStencilMatch", direct3d9_check_depth_stencil_match, 5),
-    (13, "IDirect3D9_GetDeviceCaps", direct3d9_get_device_caps, 3),
-    (14, "IDirect3D9_GetAdapterMonitor", direct3d9_get_adapter_monitor, 1),
-    (15, "IDirect3D9_CreateDevice", direct3d9_create_device, 6),
+    // CheckDeviceFormatConversion (slot 13) was missing: every later
+    // slot was off by one and the real CreateDevice slot (16) read
+    // past the 16-slot vtable into a call to address 0 (HIGH-7).
+    (13, "IDirect3D9_CheckDeviceFormatConversion", direct3d9_check_device_format_conversion, 4),
+    (14, "IDirect3D9_GetDeviceCaps", direct3d9_get_device_caps, 3),
+    (15, "IDirect3D9_GetAdapterMonitor", direct3d9_get_adapter_monitor, 1),
+    (16, "IDirect3D9_CreateDevice", direct3d9_create_device, 6),
 ];
 
 const DEVICE_METHODS: &[Method] = &[
@@ -614,7 +618,7 @@ fn ensure_vtables(win32: &mut Win32) {
     if win32.d3d9.vtables.arch == Some(arch) {
         return;
     }
-    let direct3d = build_vtable(win32, D3D9_MODULE, 16, DIRECT3D_METHODS);
+    let direct3d = build_vtable(win32, D3D9_MODULE, 17, DIRECT3D_METHODS);
     let device = build_vtable(win32, D3D9_MODULE, 121, DEVICE_METHODS);
     let texture = build_vtable(win32, D3D9_MODULE, 22, TEXTURE_METHODS);
     let vertex_buffer = build_vtable(win32, D3D9_MODULE, 14, VERTEX_BUFFER_METHODS);
@@ -862,6 +866,21 @@ fn direct3d9_check_device_format(win32: &mut Win32, args: &[u64]) -> u64 {
         return D3DERR_INVALIDCALL;
     }
     if usage == 0 && (supported_display_format(check_format) || check_format == D3DFMT_INDEX16 || check_format == D3DFMT_INDEX32) {
+        S_OK
+    } else {
+        D3DERR_NOTAVAILABLE
+    }
+}
+
+fn direct3d9_check_device_format_conversion(win32: &mut Win32, args: &[u64]) -> u64 {
+    let _this = d3dcom::com_this(win32, args, win32.d3d9.x86_com_this);
+    let adapter = d3dcom::com_arg(win32, args, 0);
+    let source_format = d3dcom::com_arg(win32, args, 2) as u32;
+    let target_format = d3dcom::com_arg(win32, args, 3) as u32;
+    if adapter != 0 {
+        return D3DERR_INVALIDCALL;
+    }
+    if supported_display_format(source_format) && supported_display_format(target_format) {
         S_OK
     } else {
         D3DERR_NOTAVAILABLE
@@ -2942,7 +2961,7 @@ mod tests {
         let (_, windowed_at) = present_parameter_offsets(win32);
         win32.memory.write_u32(params + windowed_at, 1).unwrap();
         let out = win32.memory.allocate(8, Protect::ReadWrite).unwrap();
-        let create_device = slot_address(win32, direct3d, 15);
+        let create_device = slot_address(win32, direct3d, 16);
         let this = direct3d;
         let hr = win32
             .call_address(

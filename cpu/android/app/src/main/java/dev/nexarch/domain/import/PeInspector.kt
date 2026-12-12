@@ -51,25 +51,32 @@ object PeInspector {
     private fun readResourceSection(file: File, head: ByteArray): ByteArray? {
         val buffer = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
         val peOffset = buffer.getInt(0x3C)
+        if (peOffset < 0 || peOffset.toLong() + 24 > head.size) return null
         val coff = peOffset + 4
         val optionalSize = buffer.getShort(coff + 16).toInt() and 0xFFFF
         val optional = coff + 20
+        if (optional < 0 || optional + 2 > head.size) return null
         val magic = buffer.getShort(optional).toInt() and 0xFFFF
         val dirBase = optional + if (magic == 0x20B) 112 else 96
-        if (dirBase + 24 > head.size) return null
+        if (dirBase < 0 || dirBase + 24 > head.size) return null
         val rsrcRva = buffer.getInt(dirBase + 16)
         if (rsrcRva == 0) return null
         val sectionCount = buffer.getShort(coff + 2).toInt() and 0xFFFF
         val sectionOffset = optional + optionalSize
         for (index in 0 until sectionCount) {
-            val at = sectionOffset + index * 40
-            if (at + 40 > head.size) return null
+            val atLong = sectionOffset.toLong() + index * 40L
+            if (atLong < 0 || atLong + 40 > head.size) continue
+            val at = atLong.toInt()
             val virtualSize = buffer.getInt(at + 8)
             val virtualAddress = buffer.getInt(at + 12)
             val rawSize = buffer.getInt(at + 16)
             val rawPointer = buffer.getInt(at + 20)
+            // Long math: header values near Int.MAX_VALUE must not wrap.
+            val sectionEnd = virtualAddress.toLong() +
+                maxOf(virtualSize, rawSize).toLong()
             if (rsrcRva >= virtualAddress &&
-                rsrcRva < virtualAddress + maxOf(virtualSize, rawSize) &&
+                rsrcRva.toLong() < sectionEnd &&
+                rawPointer >= 0 &&
                 rawSize in 1..MAX_RESOURCE_SCAN_BYTES
             ) {
                 return java.io.RandomAccessFile(file, "r").use { raf ->
@@ -88,8 +95,11 @@ object PeInspector {
         if (bytes.size < 0x40) return null
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         if (buffer.getShort(0) != 0x5A4D.toShort()) return null // "MZ"
-        val peOffset = buffer.getInt(0x3C).toLong().toInt()
-        if (peOffset < 0 || peOffset + 24 > bytes.size) return null
+        // Overflow-safe bounds (guard-audit domain #1): e_lfanew near
+        // Int.MAX_VALUE must not wrap peOffset + 24 negative.
+        val peOffsetLong = buffer.getInt(0x3C).toLong()
+        if (peOffsetLong < 0 || peOffsetLong + 24 > bytes.size) return null
+        val peOffset = peOffsetLong.toInt()
         // "PE\0\0"
         if (!(bytes[peOffset] == 'P'.code.toByte() && bytes[peOffset + 1] == 'E'.code.toByte() &&
                 bytes[peOffset + 2] == 0.toByte() && bytes[peOffset + 3] == 0.toByte())
@@ -155,8 +165,24 @@ object PeInspector {
             builder.append(word.toChar())
             cursor += 2
         }
-        return builder.toString().trim().ifEmpty { null }
+        val value = builder.toString().trim()
+        // Empty-value guard (guard-audit domain #2): when the value
+        // is empty, the skip loop above merges terminator+padding
+        // and reads the NEXT field header/key as the "value".
+        // Reject known-key lookalikes and control-char garbage.
+        if (value.isEmpty() || value in VERSION_KEYS ||
+            value.any { it.code < 0x20 }
+        ) {
+            return null
+        }
+        return value
     }
+
+    private val VERSION_KEYS = setOf(
+        "ProductName", "FileDescription", "CompanyName", "FileVersion",
+        "InternalName", "LegalCopyright", "OriginalFilename",
+        "ProductVersion", "Comments",
+    )
 
     private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
         if (needle.isEmpty() || needle.size > haystack.size) return -1

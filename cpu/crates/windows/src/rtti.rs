@@ -270,7 +270,19 @@ pub fn type_matches_catch<M: GuestMemory>(
     handler_type: u64,
     pointer_size: u8,
 ) -> bool {
-    type_matches_catch_depth(memory, thrown_type, handler_type, pointer_size, 0)
+    // Visited set (HIGH): without it, a crafted diamond/cyclic type
+    // hierarchy makes this recursion exponential (~2^depth calls) on
+    // a single guest throw — a host hang. Each (thrown, handler)
+    // pair is expanded at most once.
+    let mut visited = std::collections::HashSet::new();
+    type_matches_catch_depth(
+        memory,
+        thrown_type,
+        handler_type,
+        pointer_size,
+        0,
+        &mut visited,
+    )
 }
 
 fn type_matches_catch_depth<M: GuestMemory>(
@@ -279,8 +291,12 @@ fn type_matches_catch_depth<M: GuestMemory>(
     handler_type: u64,
     pointer_size: u8,
     depth: usize,
+    visited: &mut std::collections::HashSet<(u64, u64)>,
 ) -> bool {
     if depth > MAX_RTTI_DEPTH {
+        return false;
+    }
+    if !visited.insert((thrown_type, handler_type)) {
         return false;
     }
     if handler_type == 0 {
@@ -298,11 +314,12 @@ fn type_matches_catch_depth<M: GuestMemory>(
                 handler_pointee,
                 pointer_size,
                 depth + 1,
+                visited,
             );
         }
     }
     for base in class_bases(memory, thrown_type, pointer_size) {
-        if type_matches_catch_depth(memory, base, handler_type, pointer_size, depth + 1) {
+        if type_matches_catch_depth(memory, base, handler_type, pointer_size, depth + 1, visited) {
             return true;
         }
     }
@@ -538,9 +555,12 @@ pub fn ttype_entry_size(encoding: EhPeEncoding, pointer_size: u8) -> Result<u64>
     Ok(match encoding.format() {
         0x00 => u64::from(pointer_size),
         0x01 | 0x09 => return Err(NexError::Unsupported("ULEB/SLEB type table")),
-        0x03 | 0x0b => 2,
-        0x04 | 0x0c => 4,
-        0x05 | 0x0d => 8,
+        // Correct DW_EH_PE sizes (2=udata2, 3=udata4, 4=udata8,
+        // a/b/c sdata): the common GCC ttype encoding 0x9b (pcrel
+        // sdata4) is 4-byte entries, not 2.
+        0x02 | 0x0a => 2,
+        0x03 | 0x0b => 4,
+        0x04 | 0x0c => 8,
         _ => return Err(NexError::Unsupported("DW_EH_PE type table format")),
     })
 }

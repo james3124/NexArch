@@ -207,4 +207,14 @@
     <string name="play_key_line">Key: %1$s</string>
     <string name="settings_reset_title">Reset %1$s settings?</string>
     <string name="settings_about_body">NexArch %1$s\nEngine: %2$s (NexArch compatibility layer — CPU core, Win32 surface, D3D11/D3D12, audio, input).\nGames are played in place from their own folders. No network use, no accounts.\n\nLicences: AndroidX, Material 3, Room, DataStore, Kotlin coroutines and JUnit are distributed under the Apache License 2.0. The NexArch engine is distributed under the project\'s own licence terms (see the repository).</string>
+    <string name="profile_game_not_found">Game not found — it may have been removed from the library.</string>
+    <string name="common_back">Back</string>
+    <string name="profile_save_failed">Save failed: %1$s</string>
+    <string name="settings_lines_dropped">%1$d line(s) were skipped (expected KEY=value).</string>
+    <string name="diagnostics_clear_all_title">Clear all logs?</string>
+    <string name="diagnostics_clear_game_title">Clear logs for this game?</string>
+    <string name="diagnostics_clear_all_body">Session logs for every game in your library will be deleted.</string>
+    <string name="diagnostics_clear_game_body">All session logs in the game\'s .nexarch folder will be deleted.</string>
+    <string name="diagnostics_export_failed">Export failed: %1$s</string>
+    <string name="diagnostics_game_not_found">That game is no longer in the library, so there are no logs to clear for it.</string>
 </resources>

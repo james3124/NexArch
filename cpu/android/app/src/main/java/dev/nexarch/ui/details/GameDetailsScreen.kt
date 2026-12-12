@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nexarch.ui.viewModelFactory
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +57,7 @@ import dev.nexarch.domain.model.GameState
 import dev.nexarch.ui.library.formatBytes
 import dev.nexarch.ui.theme.Dimens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -104,6 +106,7 @@ fun GameDetailsScreen(
     var confirmDeleteFiles by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -117,11 +120,27 @@ fun GameDetailsScreen(
     ) { padding ->
         val current = game
         if (current == null) {
-            Text(stringResource(R.string.details_loading),
+            val loadFailed by viewModel.loadFailed.collectAsState()
+            Column(
                 modifier = Modifier
                     .padding(padding)
                     .padding(Dimens.screenPadding),
-            )
+            ) {
+                if (loadFailed) {
+                    Text(
+                        stringResource(R.string.profile_game_not_found),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(onClick = { navController.popBackStack() }) {
+                        Text(stringResource(R.string.common_back))
+                    }
+                } else {
+                    Text(stringResource(R.string.details_loading),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
             return@Scaffold
         }
         Box(
@@ -130,8 +149,9 @@ fun GameDetailsScreen(
         ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = Dimens.maxContentWidth)
+                .fillMaxWidth()
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(Dimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(Dimens.spacingMd),
         ) {
@@ -208,7 +228,15 @@ fun GameDetailsScreen(
                     Text(stringResource(R.string.details_diagnostics))
                 }
                 TextButton(
-                    onClick = { openFolder(context, java.io.File(current.folderPath)) },
+                    onClick = {
+                        if (!openFolder(context, java.io.File(current.folderPath))) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "No file manager could open this folder.",
+                                )
+                            }
+                        }
+                    },
                 ) { Text(stringResource(R.string.details_open_folder)) }
                 TextButton(
                     onClick = {
@@ -388,7 +416,11 @@ fun GameDetailsScreen(
                 if (relink.candidates.isEmpty()) {
                     Text(stringResource(R.string.details_no_executables_found_in_this_folder))
                 } else {
-                    Column {
+                    Column(
+                        modifier = Modifier.verticalScroll(
+                            androidx.compose.foundation.rememberScrollState(),
+                        ),
+                    ) {
                         relink.candidates.forEach { candidate ->
                             TextButton(
                                 onClick = {
@@ -430,7 +462,7 @@ private fun MetadataRow(label: String, value: String) {
     }
 }
 
-private fun openFolder(context: Context, folder: java.io.File) {
+private fun openFolder(context: Context, folder: java.io.File): Boolean {
     val intent = Intent(Intent.ACTION_VIEW).apply {
         val uri = runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", folder)
@@ -442,5 +474,5 @@ private fun openFolder(context: Context, folder: java.io.File) {
         }
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    runCatching { context.startActivity(intent) }
+    return runCatching { context.startActivity(intent) }.isSuccess
 }

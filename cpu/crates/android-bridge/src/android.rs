@@ -76,8 +76,11 @@ struct Shared {
     /// Undrained engine log text, appended by the render thread and
     /// popped by `nativeDrainLog` (plan §16.2).
     log_buffer: Mutex<String>,
-    /// Entries already copied from the session logger.
-    log_seen: Mutex<usize>,
+    /// Sequence number of the last logger entry already copied into
+    /// the drain buffer (seq-based resync, bridge-review S5: the old
+    /// retained-index scheme stalled forever once the logger ring
+    /// filled and started evicting from the front).
+    log_seen: Mutex<u64>,
     pending_resize: Mutex<Option<(u32, u32)>>,
     /// `res.scale` factor for this session (1.0 = window size), applied
     /// to buffer geometry at create and on every resize.
@@ -178,7 +181,13 @@ impl Shared {
     fn sync_logs(&self, session: &NativeSession<AndroidSurface>) {
         let entries = session.session().logger.entries();
         let mut seen = lock(&self.log_seen);
-        let start = if entries.len() >= *seen { *seen } else { 0 };
+        // Seq-based resync (S5): entries with seq <= last-copied seq
+        // are skipped wherever they now sit in the ring; evicted
+        // entries are simply gone (bounded loss, no stall, no replay).
+        let start = entries
+            .iter()
+            .position(|entry| entry.seq > *seen)
+            .unwrap_or(entries.len());
         if start < entries.len() {
             let mut buffer = lock(&self.log_buffer);
             for entry in &entries[start..] {
@@ -195,8 +204,8 @@ impl Shared {
                 }
                 buffer.drain(..at);
             }
+            *seen = entries.last().map_or(*seen, |entry| entry.seq.max(*seen));
         }
-        *seen = entries.len();
     }
 }
 
@@ -403,9 +412,10 @@ fn create(
     height: jint,
     refresh: jfloat,
 ) -> jlong {
-    destroy();
+    // Validate BEFORE destroy (bridge-review S10): the old session
+    // must survive a create attempt whose params/surface are invalid.
+    // destroy() runs below, after every early validation has passed.
     LAST_ERROR.store(0, Ordering::Release);
-    STEP_BUDGET.store(0, Ordering::Release);
     if env.is_null() || surface.is_null() {
         LAST_ERROR.store(ERR_SURFACE_INVALID, Ordering::Release);
         return 0;
@@ -418,9 +428,6 @@ fn create(
         LAST_ERROR.store(ERR_BAD_PARAMS, Ordering::Release);
         return 0;
     }
-    // A fresh create starts from the Medium preset default; an
-    // omitted profile.preset must not inherit the last session's.
-    PROFILE_CODE.store(1, Ordering::Release);
     // SAFETY: `env` and `surface` are live JNI references for this call.
     let window = unsafe { ANativeWindow_fromSurface(env, surface) };
     if window.is_null() {
@@ -447,6 +454,14 @@ fn create(
         LAST_ERROR.store(ERR_SURFACE_INVALID, Ordering::Release);
         return 0;
     }
+
+    // All validations passed: now it is safe to retire the previous
+    // session (S10) and reset per-session profile state. A fresh
+    // create starts from the Medium preset default; an omitted
+    // profile.preset must not inherit the last session's.
+    destroy();
+    STEP_BUDGET.store(0, Ordering::Release);
+    PROFILE_CODE.store(1, Ordering::Release);
 
     let _ = refresh; // frames are choreographer-paced; the clock reads device time
     // Resolution scale (plan §15.2): render at a fraction of the window
@@ -544,6 +559,9 @@ fn create(
                 join,
             });
             ALIVE.store(true, Ordering::Release);
+            // Clear-on-success (S8): no stale error may outlive a
+            // working session into Kotlin's verdict polls.
+            LAST_ERROR.store(0, Ordering::Release);
             1
         }
         Err(_) => {
@@ -590,9 +608,13 @@ fn render_loop(
                 .set_geometry(scaled(w), scaled(h), format)
                 .is_ok();
             if applied {
+                // Scaled dims (S4): the guest window/framebuffer ARE
+                // the scaled size (create configures them scaled);
+                // sending raw window dims made guest input mapping
+                // diverge from the presented buffer at scale != 1.
                 session.push_input(InputEvent::Resize {
-                    width: w,
-                    height: h,
+                    width: scaled(w),
+                    height: scaled(h),
                 });
             }
         }
@@ -638,6 +660,10 @@ fn render_loop(
         match frame_outcome {
             Ok(Ok(_)) => {
                 consecutive_frame_errors = 0;
+                // Clear-on-success (S8): a recovered frame clears the
+                // error a transient reported, so Kotlin verdicts
+                // never fire on stale codes while frames flow.
+                LAST_ERROR.store(0, Ordering::Release);
                 let core = session.session();
                 let mut telemetry = lock(&shared.telemetry);
                 telemetry.steps = core.steps;
@@ -727,6 +753,25 @@ fn render_loop(
         }
     }
     session.shutdown();
+    // Zombie-slot clearing (S2): the thread is exiting (error budget
+    // exhausted or shutdown). If the SESSION slot still points at
+    // THIS session, clear it and drop ALIVE so telemetry stops
+    // presenting frozen counters as a live session and profile
+    // writes stop being accepted into the void. destroy() racing us
+    // either took the slot first (we see None / a newer session and
+    // leave it alone) or takes it after us (sees None, returns) —
+    // the JoinHandle is dropped (detach) only on self-exit, never
+    // while destroy() owns the join.
+    {
+        let mut guard = lock(&SESSION);
+        let ours = guard
+            .as_ref()
+            .is_some_and(|slot| Arc::ptr_eq(&slot.shared, &shared));
+        if ours {
+            let _ = guard.take();
+            ALIVE.store(false, Ordering::Release);
+        }
+    }
 }
 
 /// Map a character to a virtual-key code for synthetic IME input.
@@ -1267,8 +1312,13 @@ pub extern "system" fn Java_dev_nexarch_bridge_NexBridge_nativeReadAudio(
         let mut sink = slot.audio.clone();
         let queued = sink.available();
         let copied = crate::read_audio(&mut sink, &mut pcm);
-        if copied < queued {
-            // The ring emptied mid-drain: consumer starvation.
+        // Starvation-only counting (S6): the old `copied < queued`
+        // test fired on every normal partial drain whenever the
+        // backlog exceeded one consumer chunk (copied == chunk <
+        // queued is healthy pacing, not an underrun). A true
+        // underrun here is: samples were queued, yet the read
+        // returned none — the consumer genuinely starved.
+        if copied == 0 && queued > 0 {
             slot.shared.audio_underruns.fetch_add(1, Ordering::Relaxed);
         }
         if copied > 0 && env.set_short_array_region(&samples, 0, &pcm[..copied]).is_ok() {

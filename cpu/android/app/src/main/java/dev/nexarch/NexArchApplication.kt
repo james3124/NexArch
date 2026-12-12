@@ -87,12 +87,24 @@ class NexArchApplication : Application() {
                     )).distinct()
                 parents.forEach { parent ->
                     parent.listFiles()?.forEach { child ->
-                        if (child.isDirectory &&
-                            (child.name.endsWith(".nexarch-tmp") ||
-                                child.name.endsWith(".nexarch-move") ||
-                                child.name.endsWith(".nexarch-old"))
-                        ) {
-                            child.deleteRecursively()
+                        if (!child.isDirectory) return@forEach
+                        when {
+                            child.name.endsWith(".nexarch-old") -> {
+                                // Publish-swap backup (data-review #3):
+                                // if the destination is missing, the
+                                // backup is the ONLY copy of the previous
+                                // game folder — restore it, never delete.
+                                val dest = File(parent, child.name.removeSuffix(".nexarch-old"))
+                                if (!dest.exists()) {
+                                    runCatching { child.renameTo(dest) }
+                                } else {
+                                    child.deleteRecursively()
+                                }
+                            }
+                            child.name.endsWith(".nexarch-tmp") ||
+                                child.name.endsWith(".nexarch-move") -> {
+                                child.deleteRecursively()
+                            }
                         }
                     }
                 }

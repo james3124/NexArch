@@ -62,6 +62,9 @@ class ImportViewModel(
 
     fun setDestParent(path: String?) {
         destParentPath = path
+        // Consent is per-destination (guard-audit import #5): choosing
+        // a different extraction parent invalidates a prior tick.
+        overwriteConfirmed = false
     }
 
     fun failSourceUnreachable() {
@@ -73,13 +76,47 @@ class ImportViewModel(
     private val scanCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
     private var scanJob: Job? = null
 
+    /** SAF-fallback copied archive in filesDir/imports (deleted on
+     *  terminal states — multi-GB copies must not accumulate). */
+    @Volatile
+    private var copiedZipPath: String? = null
+
+    /** Exe file name pre-selected from the browser's Add action. */
+    @Volatile
+    private var pendingExeSelection: String? = null
+
+    fun selectExeByName(name: String?) {
+        pendingExeSelection = name
+    }
+
+    fun deleteCopiedZip() {
+        val path = copiedZipPath ?: return
+        copiedZipPath = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(path).delete() }
+        }
+    }
+
     init {
         viewModelScope.launch {
+            // Drop the StateFlow REPLAY of any previous import's
+            // terminal/progress state (guard-audit import #1): this
+            // VM only adopts states published after it was created.
+            var first = true
             ImportBus.state.collect { bus ->
+                if (first) {
+                    first = false
+                    return@collect
+                }
                 if (bus !is ImportState.Idle) state = bus
                 val failed = bus as? ImportState.Failed
                 val duplicate = failed?.problem as? ImportProblem.DuplicateHash
                 if (duplicate != null) duplicateGameId = duplicate.existingId
+                if (bus is ImportState.Done || bus is ImportState.Failed ||
+                    bus is ImportState.Cancelled
+                ) {
+                    deleteCopiedZip()
+                }
             }
         }
     }
@@ -107,40 +144,85 @@ class ImportViewModel(
     fun onFolderPicked(path: String) {
         state = ImportState.Scanning(0, 0)
         scanCancelled.set(false)
+        scanJob?.cancel()
         scanJob = viewModelScope.launch {
-            val scanned = withContext(Dispatchers.IO) { ImportPlanner.planFolder(File(path)) }
+            val scanned = runCatching {
+                withContext(Dispatchers.IO) { ImportPlanner.planFolder(File(path)) }
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                state = ImportState.Failed(ImportProblem.SourceUnreachable)
+                return@launch
+            }
+            if (scanCancelled.get()) {
+                state = ImportState.Cancelled
+                return@launch
+            }
             plan = scanned
-            selectedExeRel = scanned.suggestedExeRel
+            // Browser pre-selection wins over the planner's suggestion
+            // when the clicked exe is among the candidates.
+            val preselected = pendingExeSelection
+            pendingExeSelection = null
+            selectedExeRel = preselected
+                ?.let { name -> scanned.candidates.firstOrNull { it.file.name == name }?.relPath }
+                ?: scanned.suggestedExeRel
             title = scanned.suggestedTitle
             preset = GameProfile.defaultsFor(scanned.engineKind).preset
-            state = if (ImportProblem.NoExecutable in scanned.problems) {
-                ImportState.Failed(ImportProblem.NoExecutable)
-            } else {
-                ImportState.AwaitingConfirm(scanned)
+            state = when {
+                ImportProblem.SourceUnreachable in scanned.problems ->
+                    ImportState.Failed(ImportProblem.SourceUnreachable)
+                ImportProblem.NoExecutable in scanned.problems ->
+                    ImportState.Failed(ImportProblem.NoExecutable)
+                else -> ImportState.AwaitingConfirm(scanned)
             }
         }
     }
 
     fun onExePicked(uri: Uri) {
         viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) { Paths.resolveDocumentUri(uri) }
-            if (file == null || !file.isFile) {
+            val file = runCatching {
+                withContext(Dispatchers.IO) { Paths.resolveDocumentUri(uri) }
+            }.getOrNull()
+            if (file == null || !file.isFile || file.parentFile == null) {
                 state = ImportState.Failed(ImportProblem.SourceUnreachable)
                 return@launch
             }
-            onFolderPicked(file.parentFile?.absolutePath ?: return@launch)
+            selectExeByName(file.name)
+            onFolderPicked(file.parentFile.absolutePath)
         }
     }
 
     fun onZipPicked(uri: Uri) {
-        viewModelScope.launch {
+        scanCancelled.set(false)
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
             state = ImportState.Scanning(0, 0)
-            val zipFile = withContext(Dispatchers.IO) { resolveOrCopyZip(uri) }
+            val zipFile = runCatching {
+                withContext(Dispatchers.IO) { resolveOrCopyZip(uri) }
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                null
+            }
+            if (scanCancelled.get()) {
+                state = ImportState.Cancelled
+                deleteCopiedZip()
+                return@launch
+            }
             if (zipFile == null) {
                 state = ImportState.Failed(ImportProblem.SourceUnreachable)
                 return@launch
             }
-            val scanned = withContext(Dispatchers.IO) { ImportPlanner.planArchive(zipFile) }
+            val scanned = runCatching {
+                withContext(Dispatchers.IO) { ImportPlanner.planArchive(zipFile) }
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                state = ImportState.Failed(ImportProblem.UnsupportedArchive)
+                return@launch
+            }
+            if (scanCancelled.get()) {
+                state = ImportState.Cancelled
+                deleteCopiedZip()
+                return@launch
+            }
             plan = scanned
             title = scanned.suggestedTitle
             // §7.3: Play-after-import defaults off for archives
@@ -187,7 +269,12 @@ class ImportViewModel(
                     title != current.suggestedTitle,
                 )
             }
-            ContextCompat.startForegroundService(context, intent)
+            // FGS-start can be rejected (background/quota) — surface
+            // as a titled failure instead of crashing (import-audit #12).
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure {
+                    state = ImportState.Failed(ImportProblem.SourceUnreachable)
+                }
         } else {
             state = ImportState.Registering
             viewModelScope.launch {
@@ -213,8 +300,24 @@ class ImportViewModel(
                 } catch (e: CancellationException) {
                     state = ImportState.Cancelled
                     return@launch
+                } catch (e: Exception) {
+                    // SD eject / moved exe / revoked access between
+                    // scan and confirm (import-audit #2): titled
+                    // failure, never an uncaught crash.
+                    state = ImportState.Failed(ImportProblem.SourceUnreachable)
+                    return@launch
                 }
-                val existing = withContext(Dispatchers.IO) { repo.findByExeHash(sha) }
+                if (scanCancelled.get()) {
+                    state = ImportState.Cancelled
+                    return@launch
+                }
+                val existing = runCatching {
+                    withContext(Dispatchers.IO) { repo.findByExeHash(sha) }
+                }.getOrElse {
+                    if (it is CancellationException) throw it
+                    state = ImportState.Failed(ImportProblem.SourceUnreachable)
+                    return@launch
+                }
                 if (existing != null && !allowDuplicate) {
                     duplicateGameId = existing.id
                     state = ImportState.Failed(
@@ -222,18 +325,28 @@ class ImportViewModel(
                     )
                     return@launch
                 }
-                val game = withContext(Dispatchers.IO) {
-                    repo.registerPlanned(
-                        folder = current.sourceFolder,
-                        exeRelPath = exeRel,
-                        title = title,
-                        presetName = preset.label,
-                        engineKind = current.engineKind,
-                        confidence = current.engineConfidence,
-                        sizeBytes = current.totalBytes,
-                        sha256 = sha,
-                        titleCustomised = title != current.suggestedTitle,
-                    )
+                if (scanCancelled.get()) {
+                    state = ImportState.Cancelled
+                    return@launch
+                }
+                val game = runCatching {
+                    withContext(Dispatchers.IO) {
+                        repo.registerPlanned(
+                            folder = current.sourceFolder,
+                            exeRelPath = exeRel,
+                            title = title,
+                            presetName = preset.label,
+                            engineKind = current.engineKind,
+                            confidence = current.engineConfidence,
+                            sizeBytes = current.totalBytes,
+                            sha256 = sha,
+                            titleCustomised = title != current.suggestedTitle,
+                        )
+                    }
+                }.getOrElse {
+                    if (it is CancellationException) throw it
+                    state = ImportState.Failed(ImportProblem.SourceUnreachable)
+                    return@launch
                 }
                 state = ImportState.Done(game.id)
             }
@@ -251,20 +364,43 @@ class ImportViewModel(
             allowDuplicate = true
             state = ImportState.Registering
             viewModelScope.launch {
-                val scanned = withContext(Dispatchers.IO) {
-                    ImportPlanner.planFolder(File(extracted))
+                val scanned = runCatching {
+                    withContext(Dispatchers.IO) {
+                        ImportPlanner.planFolder(File(extracted))
+                    }
+                }.getOrElse {
+                    if (it is CancellationException) throw it
+                    state = ImportState.Failed(ImportProblem.SourceUnreachable)
+                    return@launch
                 }
-                val game = withContext(Dispatchers.IO) {
-                    repo.registerPlanned(
-                        folder = File(extracted),
-                        exeRelPath = scanned.suggestedExeRel ?: "",
-                        title = title.ifBlank { scanned.suggestedTitle },
-                        presetName = preset.label,
-                        engineKind = scanned.engineKind,
-                        confidence = scanned.engineConfidence,
-                        sizeBytes = scanned.totalBytes,
-                        titleCustomised = title.isNotBlank(),
+                // Never register an empty-exe BROKEN entry from here
+                // (import-audit #3): no usable exe in the extraction.
+                val exeRel = scanned.suggestedExeRel
+                if (exeRel == null) {
+                    state = ImportState.Failed(
+                        ImportProblem.NoExecutable.takeIf {
+                            ImportProblem.NoExecutable in scanned.problems
+                        } ?: ImportProblem.SourceUnreachable,
                     )
+                    return@launch
+                }
+                val game = runCatching {
+                    withContext(Dispatchers.IO) {
+                        repo.registerPlanned(
+                            folder = File(extracted),
+                            exeRelPath = exeRel,
+                            title = title.ifBlank { scanned.suggestedTitle },
+                            presetName = preset.label,
+                            engineKind = scanned.engineKind,
+                            confidence = scanned.engineConfidence,
+                            sizeBytes = scanned.totalBytes,
+                            titleCustomised = title.isNotBlank(),
+                        )
+                    }
+                }.getOrElse {
+                    if (it is CancellationException) throw it
+                    state = ImportState.Failed(ImportProblem.SourceUnreachable)
+                    return@launch
                 }
                 state = ImportState.Done(game.id)
             }
@@ -288,9 +424,12 @@ class ImportViewModel(
     fun cancel() {
         scanCancelled.set(true)
         scanJob?.cancel()
-        context.startService(
-            Intent(context, ImportService::class.java).setAction(ImportService.ACTION_CANCEL),
-        )
+        runCatching {
+            context.startService(
+                Intent(context, ImportService::class.java).setAction(ImportService.ACTION_CANCEL),
+            )
+        }
+        deleteCopiedZip()
         state = ImportState.Cancelled
     }
 
@@ -300,24 +439,50 @@ class ImportViewModel(
         overwriteConfirmed = false
         allowDuplicate = false
         duplicateGameId = null
+        title = ""
+        preset = ProfilePreset.Medium
+        playAfter = true
+        destParentPath = null
+        pendingExeSelection = null
+        scanCancelled.set(false)
+        deleteCopiedZip()
         ImportBus.state.value = ImportState.Idle
         state = ImportState.Idle
     }
 
 
     /** Real path when resolvable; otherwise stream-copy into
-     *  app-private imports (degraded mode, plan §14.4). */
+     *  app-private imports (degraded mode, plan §14.4). The copy is
+     *  chunked with cooperative cancellation and tracked in
+     *  [copiedZipPath] so terminal states can delete it. */
     private fun resolveOrCopyZip(uri: Uri): File? {
         Paths.resolveDocumentUri(uri)?.takeIf { it.isFile }?.let { return it }
         val name = displayName(uri) ?: "archive.zip"
         val dir = File(context.filesDir, "imports").apply { mkdirs() }
         val target = File(dir, "${System.currentTimeMillis()}-$name")
-        return runCatching {
+        return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        if (scanCancelled.get()) {
+                            throw CancellationException("zip copy cancelled")
+                        }
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read > 0) output.write(buffer, 0, read)
+                    }
+                }
             } ?: return null
+            copiedZipPath = target.absolutePath
             target
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: Exception) {
+            runCatching { target.delete() }
+            null
+        }
     }
     private fun displayName(uri: Uri): String? {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->

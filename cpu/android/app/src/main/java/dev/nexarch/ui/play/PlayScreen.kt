@@ -181,6 +181,9 @@ private fun PlaySession(
     val context = LocalContext.current
     val nexView = remember { NexView(context).apply { launchParams = params } }
     var launched by remember { mutableStateOf(false) }
+    // Bumped on in-screen restart: re-arms the watchdog effect's
+    // locals (warnedFlat/warnedNoFrame/...) for the new guest session.
+    var restartTick by remember { mutableIntStateOf(0) }
     var preset by remember(profile?.preset) {
         mutableStateOf(profile?.preset ?: ProfilePreset.Medium)
     }
@@ -200,10 +203,13 @@ private fun PlaySession(
 
     fun profileSnapshot(): String {
         val current = profile
+        // Record the SELECTED preset (play-audit): the preset buttons
+        // mutate `preset`, not the profile — using current.preset here
+        // misrecorded every mid-session quality change.
         val base = if (current == null) {
             "preset=${preset.label}"
         } else {
-            "preset=${current.preset.label} steps=${current.stepBudget} " +
+            "preset=${preset.label} steps=${current.stepBudget} " +
                 "scale=${current.resolutionScale} input=${current.inputMode.name}"
         }
         // §13.2: audio underruns are recorded on the session row.
@@ -250,15 +256,32 @@ private fun PlaySession(
         }
     }
 
+    /** Clear per-guest verdict state before an in-screen restart so
+     *  the old session's "exited"/failure card doesn't contradict (or
+     *  suppress watchdog verdicts for) the new session. */
+    fun resetForRestart() {
+        errorText = null
+        endedText = null
+        sessionFailureCode = null
+        lastBridgeError = 0
+        lastExitCode = -1
+        restartTick++
+    }
+
     // --- input mode state (M5, plan §12) ----------------------------------
     var inputMode by remember(profile?.inputMode) {
         mutableStateOf(profile?.inputMode ?: InputMode.Direct)
     }
-    val touchLayout = remember(profile?.touchLayout, game?.engineKind) {
+    // Ephemeral runs have no profile row to save to: remember the
+    // editor's result in-memory so closing the editor doesn't
+    // silently discard the user's layout (play-audit).
+    var editedTouchLayout by remember { mutableStateOf<TouchLayout?>(null) }
+    val touchLayout = remember(profile?.touchLayout, game?.engineKind, editedTouchLayout) {
         // Legacy sidecars may carry "{}" (no seeded layout): fall
         // back to the engine defaults rather than an empty overlay.
-        profile?.touchLayout?.let { TouchLayout.fromJson(it) }
-            ?.takeIf { it.controls.isNotEmpty() }
+        editedTouchLayout
+            ?: profile?.touchLayout?.let { TouchLayout.fromJson(it) }
+                ?.takeIf { it.controls.isNotEmpty() }
             ?: TouchLayout.defaultsFor(
                 game?.engineKind ?: dev.nexarch.domain.model.EngineKind.UNKNOWN,
             )
@@ -278,7 +301,11 @@ private fun PlaySession(
         }
     }
     var keyboardShown by remember { mutableStateOf(false) }
-    var cursor by remember { mutableStateOf(Offset(400f, 225f)) }
+    // Starts at (0,0) until first layout: onSizeChanged centers it
+    // (play-audit: hardcoded 400,225 was off-center/clamped on most
+    // aspect ratios before the first real size landed).
+    var cursor by remember { mutableStateOf(Offset.Zero) }
+    var cursorInitialized by remember { mutableStateOf(false) }
     var imeText by remember { mutableStateOf("") }
     val imeFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(keyboardShown) {
@@ -314,10 +341,32 @@ private fun PlaySession(
         AudioEngine(scope, audioManager, if (latencyClass == LatencyClass.Balanced) 2 else 1)
     }
     val logPump = remember(scope) { LogPump(scope) }
+    val audioEngineNow by rememberUpdatedState(audioEngine)
 
-    DisposableEffect(audioEngine, logPump) {
+    // Engine-scoped teardown ONLY (play-audit High): this effect used
+    // to also record the session end on dispose. audioEngine is
+    // recreated when latencyClass resolves (Balanced -> actual),
+    // which fired that dispose MID-SESSION — writing an end row,
+    // finishing the log pump, and copying last-session.log while the
+    // game kept running.
+    DisposableEffect(audioEngine) {
+        onDispose { audioEngine.stop() }
+    }
+
+    // A recreated engine must actually be started/reconfigured:
+    // start() is idempotent, setEnabled/setVolume reapply the
+    // session's mute + persisted volume to the fresh instance.
+    LaunchedEffect(audioEngine, launched, audioMuted) {
+        if (launched) {
+            audioEngine.start()
+            audioEngine.setEnabled(!audioMuted && (profile?.audioEnabled ?: true))
+            audioEngine.setVolume(settingsForRotation.audioVolume)
+        }
+    }
+
+    DisposableEffect(Unit) {
         onDispose {
-            audioEngine.stop()
+            audioEngineNow.stop()
             if (launchedNow && startedAt > 0L) {
                 val snapshot = profileSnapshot()
                 val started = startedAt
@@ -375,10 +424,15 @@ private fun PlaySession(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(nexView, lifecycleOwner, launched) {
+    // Keyed WITHOUT `launched` (play-audit): with it as a key, the
+    // false->true transition disposed the old effect AFTER the Launch
+    // tap had called nexView.onResumed(), and onDispose's onPaused()
+    // silently re-paused the just-started session. The observer reads
+    // launchedNow instead; registration happens once.
+    DisposableEffect(nexView, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> if (launched) {
+                Lifecycle.Event.ON_RESUME -> if (launchedNow) {
                     nexView.onResumed()
                     audioEngine.resumeTrack()
                     if (wasPaused) {
@@ -402,7 +456,7 @@ private fun PlaySession(
         }
     }
 
-    LaunchedEffect(launched) {
+    LaunchedEffect(launched, restartTick) {
         if (!launched) return@LaunchedEffect
         var lastSteps = -1L
         var lastStepsAtMs = 0L
@@ -563,7 +617,15 @@ private fun PlaySession(
         }
     }
 
-    BackHandler(enabled = launched && !editing) { menuOpen = true }
+    // Back priority: hide IME keyboard -> close editor -> open menu.
+    // The menu handler is disabled while the sheet is open so the
+    // sheet's own back handling (dismiss) can win instead of this
+    // handler re-setting menuOpen = true forever (play-audit).
+    BackHandler(enabled = keyboardShown) {
+        keyboardShown = false
+        keyboardController?.hide()
+    }
+    BackHandler(enabled = launched && !editing && !menuOpen) { menuOpen = true }
     BackHandler(enabled = editing) {
         editing = false
         if (launched) nexView.onResumed()
@@ -623,7 +685,13 @@ private fun PlaySession(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { viewSize = it },
+            .onSizeChanged { size ->
+                viewSize = size
+                if (!cursorInitialized && size.width > 0 && size.height > 0) {
+                    cursor = Offset(size.width / 2f, size.height / 2f)
+                    cursorInitialized = true
+                }
+            },
     ) {
         AndroidView(factory = { nexView }, modifier = Modifier.fillMaxSize())
 
@@ -632,9 +700,14 @@ private fun PlaySession(
             // guest as key events via nativeTextInput (plan §12.3).
             androidx.compose.foundation.text.BasicTextField(
                 value = imeText,
-                onValueChange = { new ->
+                onValueChange = { raw ->
+                    // Cap BEFORE diffing (play-audit): the old code sent
+                    // the full text to the guest, then reset imeText to
+                    // "" — guest and field desynced permanently and the
+                    // next keystroke re-sent everything as backspaces.
+                    val new = raw.take(32)
                     if (!NexBridge.available) {
-                        imeText = if (new.length > 32) "" else new
+                        imeText = new
                         return@BasicTextField
                     }
                     fun backspace(count: Int) {
@@ -658,7 +731,7 @@ private fun PlaySession(
                             if (new.isNotEmpty()) NexBridge.nativeTextInput(new)
                         }
                     }
-                    imeText = if (new.length > 32) "" else new
+                    imeText = new
                 },
                 modifier = Modifier.size(1.dp).focusRequester(imeFocusRequester),
                 textStyle = TextStyle(color = androidx.compose.ui.graphics.Color.Transparent),
@@ -706,13 +779,22 @@ private fun PlaySession(
                                     .firstOrNull { it.changedToDown() } ?: continue
                                 downChange.consume()
                                 val downTime = downChange.uptimeMillis
+                                val downPosition = downChange.position
                                 var held = false
                                 var finished = false
                                 while (!finished) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes
                                         .firstOrNull { it.id == downChange.id } ?: continue
-                                    if (!held &&
+                                    // Long-press hold only counts while
+                                    // (nearly) stationary; a drag past
+                                    // touch slop belongs to the drag
+                                    // detector — firing a second
+                                    // mouse-down here double-drove the
+                                    // guest cursor (play-audit).
+                                    val moved = (change.position - downPosition)
+                                        .getDistance() > viewConfiguration.touchSlop
+                                    if (!held && !moved &&
                                         event.changes.firstOrNull()?.uptimeMillis
                                             ?.let { it - downTime >= 500L } == true
                                     ) {
@@ -776,18 +858,42 @@ private fun PlaySession(
             TouchControlsEditor(
                 initial = touchLayout,
                 onSave = { newLayout ->
+                    editedTouchLayout = newLayout
                     val currentGame = game
                     val currentProfile = profile
                     if (currentGame != null && currentProfile != null) {
+                        // Close only after the write lands
+                        // (play-audit): the old code resumed the game
+                        // immediately and dropped save failures on
+                        // the floor via an unguarded launch.
                         scope.launch(Dispatchers.IO) {
-                            container.libraryRepository.saveProfile(
-                                currentGame,
-                                currentProfile.copy(touchLayout = newLayout.toJson()),
-                            )
+                            val result = runCatching {
+                                container.libraryRepository.saveProfile(
+                                    currentGame,
+                                    currentProfile.copy(touchLayout = newLayout.toJson()),
+                                )
+                            }
+                            withContext(Dispatchers.Main) {
+                                val failure = result.exceptionOrNull()
+                                if (failure != null) {
+                                    dev.nexarch.util.ShellLog.log(
+                                        "play",
+                                        "touch layout save failed: ${failure.message}",
+                                    )
+                                    errorText =
+                                        "Couldn't save the touch layout: ${failure.message}"
+                                }
+                                editing = false
+                                if (launched) nexView.onResumed()
+                            }
                         }
+                    } else {
+                        // Ephemeral/no-profile run: in-memory override
+                        // above keeps the layout for this session —
+                        // don't silently discard it (play-audit).
+                        editing = false
+                        if (launched) nexView.onResumed()
                     }
-                    editing = false
-                    if (launched) nexView.onResumed()
                 },
                 onClose = {
                     editing = false
@@ -810,6 +916,7 @@ private fun PlaySession(
                         TextButton(
                             onClick = {
                                 menuOpen = false
+                                resetForRestart()
                                 nexView.restartSession()
                             },
                         ) { Text(stringResource(R.string.play_restart_session)) }
@@ -1021,8 +1128,7 @@ private fun PlaySession(
                     Row(horizontalArrangement = Arrangement.spacedBy(Dimens.spacingSm)) {
                         Button(
                             onClick = {
-                                endedText = null
-                                lastExitCode = -1
+                                resetForRestart()
                                 nexView.restartSession()
                             },
                         ) { Text(stringResource(R.string.play_play_again)) }
@@ -1145,24 +1251,42 @@ private fun PlaySession(
                         errorText = null
                         startedAt = System.currentTimeMillis()
                         scope.launch(Dispatchers.IO) {
-                            container.libraryRepository.recordSessionStart(
-                                PlaySession(
-                                    id = sessionId,
-                                    // Ephemeral runs have no library row;
-                                    // the FK requires NULL, not "ephemeral".
-                                    gameId = if (ephemeral) null else game?.id,
-                                    startedAt = startedAt,
-                                    profileSnapshot = profileSnapshot(),
-                                    ephemeral = ephemeral,
-                                ),
-                            )
-                            game?.let { currentGame ->
-                                if (currentGame.exeRelPath.isNotEmpty()) {
-                                    container.settings.recordRecentExe(
-                                        File(currentGame.folderPath, currentGame.exeRelPath)
-                                            .absolutePath,
-                                    )
+                            // Guarded (play-audit): an unguarded failure
+                            // here (FK violation, IO error) crashed the
+                            // composition scope — taking the just-launched
+                            // game with it. Log and continue playing.
+                            runCatching {
+                                container.libraryRepository.recordSessionStart(
+                                    PlaySession(
+                                        id = sessionId,
+                                        // Ephemeral runs have no library row;
+                                        // the FK requires NULL, not "ephemeral".
+                                        gameId = if (ephemeral) null else game?.id,
+                                        startedAt = startedAt,
+                                        profileSnapshot = profileSnapshot(),
+                                        ephemeral = ephemeral,
+                                    ),
+                                )
+                            }.onFailure { error ->
+                                dev.nexarch.util.ShellLog.log(
+                                    "play",
+                                    "recordSessionStart failed: ${error.message}",
+                                )
+                            }
+                            runCatching {
+                                game?.let { currentGame ->
+                                    if (currentGame.exeRelPath.isNotEmpty()) {
+                                        container.settings.recordRecentExe(
+                                            File(currentGame.folderPath, currentGame.exeRelPath)
+                                                .absolutePath,
+                                        )
+                                    }
                                 }
+                            }.onFailure { error ->
+                                dev.nexarch.util.ShellLog.log(
+                                    "play",
+                                    "recordRecentExe failed: ${error.message}",
+                                )
                             }
                         }
                         nexView.onResumed()

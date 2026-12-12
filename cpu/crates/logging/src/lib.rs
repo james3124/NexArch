@@ -85,6 +85,11 @@ pub struct LogEntry {
     pub target: String,
     /// Human-readable message.
     pub message: String,
+    /// Monotonic per-logger sequence number (0 for records built via
+    /// [`LogEntry::new`]). Lets consumers resync after ring eviction
+    /// instead of tracking retained-buffer indices, which stall once
+    /// the ring fills (bridge-review S5).
+    pub seq: u64,
 }
 
 impl LogEntry {
@@ -101,6 +106,7 @@ impl LogEntry {
             level,
             target: target.into(),
             message: message.into(),
+            seq: 0,
         }
     }
 }
@@ -123,6 +129,8 @@ struct Inner {
     capacity: usize,
     filter: Level,
     entries: VecDeque<LogEntry>,
+    /// Next sequence number to assign (starts at 1; 0 means "manual").
+    next_seq: u64,
 }
 
 /// Bounded ring buffer of log records with a minimum severity filter.
@@ -141,6 +149,7 @@ impl Logger {
                 capacity,
                 filter: level,
                 entries: VecDeque::with_capacity(capacity.min(1024)),
+                next_seq: 1,
             }),
         }
     }
@@ -169,11 +178,14 @@ impl Logger {
         if inner.entries.len() == inner.capacity {
             inner.entries.pop_front();
         }
+        let seq = inner.next_seq;
+        inner.next_seq = inner.next_seq.wrapping_add(1).max(1);
         inner.entries.push_back(LogEntry {
             timestamp,
             level,
             target: target.to_owned(),
             message: message.to_owned(),
+            seq,
         });
     }
 

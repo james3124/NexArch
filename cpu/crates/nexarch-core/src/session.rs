@@ -2276,9 +2276,16 @@ impl<S: Surface> NexArch<S> {
         if i == j {
             return Ok(());
         }
+        // Element-size cap (reviewer H3): a guest-controlled size of
+        // >= 2^63 panics on allocation capacity, ~GB sizes OOM the
+        // host. Real qsort elements are far below 1 MiB.
+        const MAX_QSORT_ELEM: u64 = 1 << 20;
+        if size > MAX_QSORT_ELEM {
+            return Err(NexError::Unsupported("qsort element size too large"));
+        }
         let (a, b) = (
-            base + i as u64 * size,
-            base + j as u64 * size,
+            base.wrapping_add((i as u64).wrapping_mul(size)),
+            base.wrapping_add((j as u64).wrapping_mul(size)),
         );
         let mut tmp_a = vec![0u8; size as usize];
         let mut tmp_b = vec![0u8; size as usize];
@@ -3144,17 +3151,29 @@ impl<S: Surface> NexArch<S> {
                 let timed_out = deadline.is_some_and(|d| self.guest_time_ms >= d);
                 let signaled = self.win32.handle_signaled(handle).unwrap_or(false);
                 if timed_out {
-                    self.registered_waits[index].active = false;
+                    if index < self.registered_waits.len() {
+                        self.registered_waits[index].active = false;
+                    }
                     let _ = self.call_guest_function(callback, &[param, 1], self.arch, 1_000_000);
                 } else if signaled && !prev {
-                    let _ = self.call_guest_function(callback, &[param, 0], self.arch, 1_000_000);
+                    // Consume BEFORE firing the callback (reviewer H2):
+                    // the callback re-enters this drain via the call_api
+                    // tail; the wait must already reflect the firing or
+                    // nested drains re-fire it unboundedly. Bounds-check
+                    // every indexed write: callbacks may unregister waits
+                    // and shrink the vec under us.
                     if manual {
-                        self.registered_waits[index].prev_signaled = true;
+                        if index < self.registered_waits.len() {
+                            self.registered_waits[index].prev_signaled = true;
+                        }
                     } else {
                         self.win32.consume_auto_reset(handle);
-                        self.registered_waits[index].prev_signaled = false;
+                        if index < self.registered_waits.len() {
+                            self.registered_waits[index].prev_signaled = false;
+                        }
                     }
-                } else {
+                    let _ = self.call_guest_function(callback, &[param, 0], self.arch, 1_000_000);
+                } else if index < self.registered_waits.len() {
                     self.registered_waits[index].prev_signaled = signaled;
                 }
             }
@@ -6959,7 +6978,7 @@ mod tests {
             .dispatch(
                 "d3d11.dll",
                 "ID3D11Device::CreateVertexShader",
-                &[device, bytecode, 8, 0, 0, shader_out],
+                &[device, bytecode, 8, 0, shader_out],
             )
             .unwrap();
         let shader = s.win32.memory.read_u64(shader_out).unwrap();

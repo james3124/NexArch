@@ -107,12 +107,15 @@ fn read_encoded(
             4 | 8 => usize::from(pointer_size),
             _ => return Err(NexError::Unsupported("DW_EH_PE absptr width")),
         },
-        0x03 => 2, // udata2
-        0x04 => 4, // udata4
-        0x05 => 8, // udata8
-        0x0b => 2, // sdata2
-        0x0c => 4, // sdata4
-        0x0d => 8, // sdata8
+        // DW_EH_PE format nibble: 2=udata2, 3=udata4, 4=udata8,
+        // a=sdata2, b=sdata4, c=sdata8 (was off-by-one: 0x03 read as
+        // 2 bytes, corrupting real GCC call-site tables).
+        0x02 => 2, // udata2
+        0x03 => 4, // udata4
+        0x04 => 8, // udata8
+        0x0a => 2, // sdata2
+        0x0b => 4, // sdata4
+        0x0c => 8, // sdata8
         _ => return Err(NexError::Unsupported("DW_EH_PE format")),
     };
     let end = cursor
@@ -136,23 +139,23 @@ fn read_encoded(
             data.try_into()
                 .map_err(|_| NexError::InvalidImage("LSDA absptr width"))?,
         ),
-        0x03 => u64::from(u16::from_le_bytes(
+        0x02 => u64::from(u16::from_le_bytes(
             data.try_into()
                 .map_err(|_| NexError::InvalidImage("LSDA udata2"))?,
         )),
-        0x04 => u64::from(u32::from_le_bytes(
+        0x03 => u64::from(u32::from_le_bytes(
             data.try_into()
                 .map_err(|_| NexError::InvalidImage("LSDA udata4"))?,
         )),
-        0x05 => u64::from_le_bytes(
+        0x04 => u64::from_le_bytes(
             data.try_into()
                 .map_err(|_| NexError::InvalidImage("LSDA udata8"))?,
         ),
-        0x0b => i64::from(i16::from_le_bytes(
+        0x0a => i64::from(i16::from_le_bytes(
             data.try_into()
                 .map_err(|_| NexError::InvalidImage("LSDA sdata2"))?,
         )) as u64,
-        0x0c => i64::from(i32::from_le_bytes(
+        0x0b => i64::from(i32::from_le_bytes(
             data.try_into()
                 .map_err(|_| NexError::InvalidImage("LSDA sdata4"))?,
         )) as u64,
@@ -320,7 +323,10 @@ impl GccLsda {
             }
             call_sites.push(CallSiteEntry {
                 start,
-                end: start + length,
+                // Checked (crafted LSDA ranges must not wrap/panic).
+                end: start
+                    .checked_add(length)
+                    .ok_or(NexError::InvalidImage("LSDA call site range overflow"))?,
                 landing_pad,
                 action,
             });
@@ -690,9 +696,9 @@ mod tests {
     }
 
     fn lsda_with_action(action_bytes: &[u8], action_index: u32) -> GccLsda {
-        let mut bytes = vec![0x04];
+        let mut bytes = vec![0x03];
         bytes.extend_from_slice(&0x1000u32.to_le_bytes()); // LP base (udata4)
-        bytes.push(0x04); // call-site encoding udata4
+        bytes.push(0x03); // call-site encoding udata4
         bytes.push(16); // one 16-byte call-site entry
         for word in [0u32, 0x40, 0x80, action_index] {
             bytes.extend_from_slice(&encoded(word));
@@ -705,9 +711,9 @@ mod tests {
     #[test]
     fn parses_udata4_call_site_table() {
         // LP encoding udata4 with base 0x1000; call-site encoding udata4.
-        let mut bytes = vec![0x04];
+        let mut bytes = vec![0x03];
         bytes.extend_from_slice(&0x1000u32.to_le_bytes());
-        bytes.push(0x04);
+        bytes.push(0x03);
         bytes.push(32); // ULEB128 call-site table length
         for value in [0u32, 0x40u32, 0x80u32, 1u32] {
             bytes.extend_from_slice(&value.to_le_bytes());
@@ -850,9 +856,9 @@ mod tests {
     #[test]
     fn pcrel_call_sites_and_omitted_lp_base() {
         // sdata4 pcrel LP base: value 0x1000 + base 0x4000.
-        let mut bytes = vec![0x5c];
+        let mut bytes = vec![0x1b];
         bytes.extend_from_slice(&0x1000i32.to_le_bytes());
-        bytes.push(0x04); // udata4 call-site encoding (offsets, not addresses)
+        bytes.push(0x03); // udata4 call-site encoding (offsets, not addresses)
         bytes.push(16);
         for word in [0u32, 0x40, 0x80, 0] {
             bytes.extend_from_slice(&word.to_le_bytes());
@@ -862,7 +868,7 @@ mod tests {
         assert_eq!(lsda.landing_pad_base, 0x5000);
         assert_eq!(lsda.find_landing_pad(1).unwrap().landing_pad, 0x80);
 
-        let mut omit = vec![0xff, 0x04, 16];
+        let mut omit = vec![0xff, 0x03, 16];
         omit.extend_from_slice(&[0; 16]);
         omit.push(0);
         let lsda = GccLsda::parse(&omit, 0).unwrap();

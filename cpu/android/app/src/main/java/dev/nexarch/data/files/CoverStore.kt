@@ -53,7 +53,7 @@ class CoverStore {
         val dir = File(folder, GameProfileStore.SIDECAR_DIR)
         dir.mkdirs()
         val target = coverFile(folder)
-        val tmp = File(dir, "$COVER_FILE.tmp")
+        val tmp = File(dir, "$COVER_FILE.${java.util.UUID.randomUUID()}.tmp")
         tmp.outputStream().use { out ->
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
         }

@@ -21,7 +21,21 @@ class RelocateEngine {
         onProgress: (bytesDone: Long, bytesTotal: Long) -> Unit,
     ) {
         if (dest.exists()) throw RelocateException("Destination already exists")
-        val files = source.walkTopDown().filter { it.isFile }.toList()
+        if (!source.isDirectory) {
+            throw RelocateException("Source folder is missing")
+        }
+        val allEntries = source.walkTopDown().toList()
+        // Fail loudly on entries we cannot copy (data-review #7):
+        // silently skipping files then deleting the original loses data.
+        val unreadable = allEntries.filter { entry ->
+            entry.isFile && !entry.canRead()
+        }
+        if (unreadable.isNotEmpty()) {
+            throw RelocateException(
+                "Cannot read ${unreadable.size} file(s) in the source folder",
+            )
+        }
+        val files = allEntries.filter { it.isFile }
         val total = files.sumOf { it.length() }
         val destParent = dest.absoluteFile.parentFile
             ?: throw RelocateException("Destination has no parent folder")
@@ -33,6 +47,12 @@ class RelocateEngine {
         staging.mkdirs()
         var done = 0L
         try {
+            // Preserve empty directories too (data-review #7).
+            for (entry in allEntries) {
+                if (entry.isDirectory) {
+                    File(staging, entry.relativeTo(source).path).mkdirs()
+                }
+            }
             for (file in files) {
                 if (cancelled.get()) throw RelocateException("Cancelled")
                 val relative = file.relativeTo(source)
@@ -50,6 +70,11 @@ class RelocateEngine {
                             onProgress(done, total)
                         }
                     }
+                }
+                if (target.length() != file.length()) {
+                    throw RelocateException(
+                        "Copy incomplete for ${relative.path}",
+                    )
                 }
             }
         } catch (e: Exception) {

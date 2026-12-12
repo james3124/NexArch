@@ -1009,11 +1009,14 @@ fn ds_buffer_play(win32: &mut Win32, args: &[u64]) -> u64 {
             buffer.playing = true;
             buffer.started = Some(Instant::now());
             buffer.start_cursor = buffer.cursor;
-        }
-        if buffer.dirty.is_empty() && buffer.bytes > 0 {
-            // Nothing new was written since the last mix: replaying the
-            // buffer is what a looping sound does, so hand it over again.
-            buffer.dirty.push((0, buffer.bytes));
+            if buffer.dirty.is_empty() && buffer.bytes > 0 {
+                // Nothing new was written since the last mix: replaying
+                // the buffer is what a looping sound does, so hand it
+                // over again. Only on a fresh Play — re-Play on an
+                // already-playing buffer used to re-mix the whole
+                // buffer every call, stacking duplicate audio.
+                buffer.dirty.push((0, buffer.bytes));
+            }
         }
     }
     mix_dirty(win32, this);
@@ -1216,6 +1219,78 @@ fn ds_buffer_unlock(win32: &mut Win32, args: &[u64]) -> u64 {
     DS_OK
 }
 
+/// `IDirectSoundBuffer::Pause` — freeze the play cursor and stop
+/// advancing (distinct from `Stop`, which leaves the cursor where
+/// the next `Play` resumes from `start_cursor`).
+fn ds_buffer_pause(win32: &mut Win32, args: &[u64]) -> u64 {
+    let this = arg(args, 0);
+    let Some(buffer) = win32
+        .dsound
+        .objects
+        .get_mut(&this)
+        .and_then(|object| object.buffer.as_mut())
+    else {
+        return DSERR_INVALIDCALL;
+    };
+    buffer.advance();
+    buffer.playing = false;
+    buffer.started = None;
+    DS_OK
+}
+
+/// `IDirectSoundBuffer::SetWritePosition(dwWriteCursor)`.
+fn ds_buffer_set_write_position(win32: &mut Win32, args: &[u64]) -> u64 {
+    let this = arg(args, 0);
+    let position = arg(args, 1) as u32;
+    let Some(bytes) = win32
+        .dsound
+        .objects
+        .get(&this)
+        .and_then(|object| object.buffer.as_ref())
+        .map(|buffer| buffer.bytes)
+    else {
+        return DSERR_INVALIDCALL;
+    };
+    if bytes != 0 && position > bytes {
+        return DSERR_INVALIDPARAM;
+    }
+    if let Some(buffer) = win32
+        .dsound
+        .objects
+        .get_mut(&this)
+        .and_then(|object| object.buffer.as_mut())
+    {
+        buffer.write_cursor = position;
+    }
+    DS_OK
+}
+
+/// `IDirectSoundBuffer::GetWritePosition(pdwPlayCursor, pdwWriteCursor)`.
+fn ds_buffer_get_write_position(win32: &mut Win32, args: &[u64]) -> u64 {
+    let this = arg(args, 0);
+    let play_out = arg(args, 1);
+    let write_out = arg(args, 2);
+    let Some((cursor, write_cursor)) = win32
+        .dsound
+        .objects
+        .get_mut(&this)
+        .and_then(|object| object.buffer.as_mut())
+        .map(|buffer| {
+            buffer.advance();
+            (buffer.cursor, buffer.write_cursor)
+        })
+    else {
+        return DSERR_INVALIDCALL;
+    };
+    if play_out != 0 {
+        let _ = win32.memory.write_u32(play_out, cursor);
+    }
+    if write_out != 0 {
+        let _ = win32.memory.write_u32(write_out, write_cursor);
+    }
+    DS_OK
+}
+
 fn ds_buffer_restore(win32: &mut Win32, args: &[u64]) -> u64 {
     let this = arg(args, 0);
     match win32
@@ -1369,28 +1444,42 @@ const DIRECTSOUND_METHODS: &[Method] = &[
     method(11, DSOUND_MODULE, "IDirectSound8::VerifyCertification", ds_verify_certification),
 ];
 
+// Header order (dsound.h), NOT alphabetical — the previous table was
+// alphabetized, so nearly every real guest call (Lock at slot 5, Play
+// at 8, CreateSoundBuffer-side buffer setup, ...) dispatched to the
+// wrong thunk (windows-review HIGH-6). IDirectSoundBuffer slots:
+//   3 GetCaps, 4 Initialize, 5 Lock, 6 Unlock, 7 Restore, 8 Play,
+//   9 Stop, 10 Pause, 11 GetCurrentPosition, 12 GetStatus,
+//   13 SetWritePosition, 14 GetWritePosition, 15 SetCurrentPosition,
+//   16 GetFormat, 17 SetFormat, 18 GetVolume, 19 SetVolume,
+//   20 GetPan, 21 SetPan, 22 GetFrequency, 23 SetFrequency,
+// then IDirectSoundBuffer8 additions 24 SetFX, 25 AcquireResources,
+// 26 GetObjectInPath.
 const BUFFER_METHODS: &[Method] = &[
     method(3, DSOUND_MODULE, "IDirectSoundBuffer::GetCaps", ds_buffer_get_caps),
-    method(4, DSOUND_MODULE, "IDirectSoundBuffer::GetCurrentPosition", ds_buffer_get_current_position),
-    method(5, DSOUND_MODULE, "IDirectSoundBuffer::GetFormat", ds_buffer_get_format),
-    method(6, DSOUND_MODULE, "IDirectSoundBuffer::GetVolume", ds_buffer_get_volume),
-    method(7, DSOUND_MODULE, "IDirectSoundBuffer::GetPan", ds_buffer_get_pan),
-    method(8, DSOUND_MODULE, "IDirectSoundBuffer::GetFrequency", ds_buffer_get_frequency),
-    method(9, DSOUND_MODULE, "IDirectSoundBuffer::GetStatus", ds_buffer_get_status),
-    method(10, DSOUND_MODULE, "IDirectSoundBuffer::Initialize", ds_initialize),
-    method(11, DSOUND_MODULE, "IDirectSoundBuffer::Lock", ds_buffer_lock),
-    method(12, DSOUND_MODULE, "IDirectSoundBuffer::Play", ds_buffer_play),
-    method(13, DSOUND_MODULE, "IDirectSoundBuffer::SetCurrentPosition", ds_buffer_set_current_position),
-    method(14, DSOUND_MODULE, "IDirectSoundBuffer::SetFormat", ds_buffer_set_format),
-    method(15, DSOUND_MODULE, "IDirectSoundBuffer::SetVolume", ds_buffer_set_volume),
-    method(16, DSOUND_MODULE, "IDirectSoundBuffer::SetPan", ds_buffer_set_pan),
-    method(17, DSOUND_MODULE, "IDirectSoundBuffer::SetFrequency", ds_buffer_set_frequency),
-    method(18, DSOUND_MODULE, "IDirectSoundBuffer::Stop", ds_buffer_stop),
-    method(19, DSOUND_MODULE, "IDirectSoundBuffer::Unlock", ds_buffer_unlock),
-    method(20, DSOUND_MODULE, "IDirectSoundBuffer::Restore", ds_buffer_restore),
-    method(21, DSOUND_MODULE, "IDirectSoundBuffer8::SetFX", ds_buffer_set_fx),
-    method(22, DSOUND_MODULE, "IDirectSoundBuffer8::AcquireResources", ds_buffer_acquire_resources),
-    method(23, DSOUND_MODULE, "IDirectSoundBuffer8::GetObjectInPath", ds_buffer_get_object_in_path),
+    method(4, DSOUND_MODULE, "IDirectSoundBuffer::Initialize", ds_initialize),
+    method(5, DSOUND_MODULE, "IDirectSoundBuffer::Lock", ds_buffer_lock),
+    method(6, DSOUND_MODULE, "IDirectSoundBuffer::Unlock", ds_buffer_unlock),
+    method(7, DSOUND_MODULE, "IDirectSoundBuffer::Restore", ds_buffer_restore),
+    method(8, DSOUND_MODULE, "IDirectSoundBuffer::Play", ds_buffer_play),
+    method(9, DSOUND_MODULE, "IDirectSoundBuffer::Stop", ds_buffer_stop),
+    method(10, DSOUND_MODULE, "IDirectSoundBuffer::Pause", ds_buffer_pause),
+    method(11, DSOUND_MODULE, "IDirectSoundBuffer::GetCurrentPosition", ds_buffer_get_current_position),
+    method(12, DSOUND_MODULE, "IDirectSoundBuffer::GetStatus", ds_buffer_get_status),
+    method(13, DSOUND_MODULE, "IDirectSoundBuffer::SetWritePosition", ds_buffer_set_write_position),
+    method(14, DSOUND_MODULE, "IDirectSoundBuffer::GetWritePosition", ds_buffer_get_write_position),
+    method(15, DSOUND_MODULE, "IDirectSoundBuffer::SetCurrentPosition", ds_buffer_set_current_position),
+    method(16, DSOUND_MODULE, "IDirectSoundBuffer::GetFormat", ds_buffer_get_format),
+    method(17, DSOUND_MODULE, "IDirectSoundBuffer::SetFormat", ds_buffer_set_format),
+    method(18, DSOUND_MODULE, "IDirectSoundBuffer::GetVolume", ds_buffer_get_volume),
+    method(19, DSOUND_MODULE, "IDirectSoundBuffer::SetVolume", ds_buffer_set_volume),
+    method(20, DSOUND_MODULE, "IDirectSoundBuffer::GetPan", ds_buffer_get_pan),
+    method(21, DSOUND_MODULE, "IDirectSoundBuffer::SetPan", ds_buffer_set_pan),
+    method(22, DSOUND_MODULE, "IDirectSoundBuffer::GetFrequency", ds_buffer_get_frequency),
+    method(23, DSOUND_MODULE, "IDirectSoundBuffer::SetFrequency", ds_buffer_set_frequency),
+    method(24, DSOUND_MODULE, "IDirectSoundBuffer8::SetFX", ds_buffer_set_fx),
+    method(25, DSOUND_MODULE, "IDirectSoundBuffer8::AcquireResources", ds_buffer_acquire_resources),
+    method(26, DSOUND_MODULE, "IDirectSoundBuffer8::GetObjectInPath", ds_buffer_get_object_in_path),
 ];
 
 fn specific_methods(kind: DsKind) -> &'static [Method] {
@@ -1404,8 +1493,9 @@ fn slot_count(kind: DsKind) -> usize {
     match kind {
         // IDirectSound8
         DsKind::DirectSound => 12,
-        // IDirectSoundBuffer8
-        DsKind::SoundBuffer => 24,
+        // IDirectSoundBuffer8: IUnknown(3) + 13 core + 8 format/volume
+        // + 3 Buffer8 methods = 27 slots (0..=26).
+        DsKind::SoundBuffer => 27,
     }
 }
 
@@ -1653,7 +1743,7 @@ mod tests {
             let bytes1 = win32.memory.allocate(4, Protect::ReadWrite).unwrap();
             let ptr2 = win32.memory.allocate(8, Protect::ReadWrite).unwrap();
             let bytes2 = win32.memory.allocate(4, Protect::ReadWrite).unwrap();
-            let lock = slot(&win32, buffer, 11);
+            let lock = slot(&win32, buffer, 5);
             assert_eq!(
                 win32.call_address(
                     lock,
@@ -1672,25 +1762,25 @@ mod tests {
                 raw.extend_from_slice(&sample.to_le_bytes());
             }
             win32.memory.write(data, &raw).unwrap();
-            let unlock = slot(&win32, buffer, 19);
+            let unlock = slot(&win32, buffer, 6);
             assert_eq!(
                 win32.call_address(unlock, &[buffer, data, 64, 0, 0]),
                 Some(DS_OK)
             );
 
-            let play = slot(&win32, buffer, 12);
+            let play = slot(&win32, buffer, 8);
             assert_eq!(win32.call_address(play, &[buffer, 0, 0, 0]), Some(DS_OK));
             assert!(win32.winmm.recorded_samples() > 0);
 
             let status = win32.memory.allocate(4, Protect::ReadWrite).unwrap();
-            let get_status = slot(&win32, buffer, 9);
+            let get_status = slot(&win32, buffer, 12);
             assert_eq!(
                 win32.call_address(get_status, &[buffer, status]),
                 Some(DS_OK)
             );
             assert_ne!(win32.memory.read_u32(status).unwrap() & DSBSTATUS_PLAYING, 0);
 
-            let stop = slot(&win32, buffer, 18);
+            let stop = slot(&win32, buffer, 9);
             assert_eq!(win32.call_address(stop, &[buffer]), Some(DS_OK));
             assert_eq!(
                 win32.call_address(get_status, &[buffer, status]),
@@ -1717,7 +1807,7 @@ mod tests {
         let bytes1 = win32.memory.allocate(4, Protect::ReadWrite).unwrap();
         let ptr2 = win32.memory.allocate(8, Protect::ReadWrite).unwrap();
         let bytes2 = win32.memory.allocate(4, Protect::ReadWrite).unwrap();
-        let lock = slot(&win32, buffer, 11);
+        let lock = slot(&win32, buffer, 5);
         // 10 bytes from offset 12 wrap: 4 bytes at the end, 6 at the start.
         assert_eq!(
             win32.call_address(lock, &[buffer, 12, 10, ptr1, bytes1, ptr2, bytes2, 0]),
@@ -1740,7 +1830,7 @@ mod tests {
         );
 
         // Volume, pan and frequency ranges are validated, not clamped.
-        let set_volume = slot(&win32, buffer, 15);
+        let set_volume = slot(&win32, buffer, 19);
         assert_eq!(
             win32.call_address(set_volume, &[buffer, 1]),
             Some(DSERR_INVALIDPARAM)
@@ -1750,13 +1840,13 @@ mod tests {
             Some(DSERR_INVALIDPARAM)
         );
         assert_eq!(win32.call_address(set_volume, &[buffer, (-10_000i64) as u64]), Some(DS_OK));
-        let set_pan = slot(&win32, buffer, 16);
+        let set_pan = slot(&win32, buffer, 21);
         assert_eq!(
             win32.call_address(set_pan, &[buffer, 10_001]),
             Some(DSERR_INVALIDPARAM)
         );
         assert_eq!(win32.call_address(set_pan, &[buffer, 10_000]), Some(DS_OK));
-        let set_frequency = slot(&win32, buffer, 17);
+        let set_frequency = slot(&win32, buffer, 23);
         assert_eq!(
             win32.call_address(set_frequency, &[buffer, 99]),
             Some(DSERR_INVALIDPARAM)
@@ -1825,7 +1915,7 @@ mod tests {
 
         let format = win32.memory.allocate(18, Protect::ReadWrite).unwrap();
         write_format(&mut win32, format, 1, 22_050, 8);
-        let set_format = slot(&win32, primary, 14);
+        let set_format = slot(&win32, primary, 17);
         assert_eq!(
             win32.call_address(set_format, &[primary, format]),
             Some(DS_OK)
@@ -1834,7 +1924,7 @@ mod tests {
 
         let out = win32.memory.allocate(18, Protect::ReadWrite).unwrap();
         let written = win32.memory.allocate(4, Protect::ReadWrite).unwrap();
-        let get_format = slot(&win32, primary, 5);
+        let get_format = slot(&win32, primary, 16);
         assert_eq!(
             win32.call_address(get_format, &[primary, out, 18, written]),
             Some(DS_OK)
@@ -1869,7 +1959,7 @@ mod tests {
 
         let ptr1 = win32.memory.allocate(8, Protect::ReadWrite).unwrap();
         let bytes1 = win32.memory.allocate(4, Protect::ReadWrite).unwrap();
-        let lock = slot(&win32, buffer, 11);
+        let lock = slot(&win32, buffer, 5);
         assert_eq!(
             win32.call_address(lock, &[buffer, 0, 64, ptr1, bytes1, 0, 0, 0]),
             Some(DS_OK)
@@ -1888,7 +1978,7 @@ mod tests {
         assert_ne!(copy, buffer);
 
         // The duplicate has its own copy of the sample data.
-        let lock2 = slot(&win32, copy, 11);
+        let lock2 = slot(&win32, copy, 5);
         assert_eq!(
             win32.call_address(lock2, &[copy, 0, 64, ptr1, bytes1, 0, 0, 0]),
             Some(DS_OK)
