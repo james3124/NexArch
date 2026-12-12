@@ -1,0 +1,40 @@
+//! Link `libnativewindow` for Android builds.
+//!
+//! `ANativeWindow_*` (see `src/ffi.rs`) live in `libnativewindow.so`,
+//! whose NDK stub library only exists in the API 26+ sysroot
+//! directories. cargo-ndk builds against its default API 21 sysroot,
+//! where `-lnativewindow` cannot be found (`ld.lld: unable to find
+//! library -lnativewindow`, CI 2026-12-12). Add the API 26 stub
+//! directory of whatever NDK is configured to the link search path
+//! so the direct `#[link(name = "nativewindow")]` resolves; the
+//! resulting DT_NEEDED loads the system library at runtime on every
+//! API 26+ device (the app's minSdk is 26).
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=ANDROID_NDK_HOME");
+    println!("cargo:rerun-if-env-changed=ANDROID_NDK_ROOT");
+    println!("cargo:rerun-if-env-changed=NDK_HOME");
+    println!("cargo:rerun-if-changed=build.rs");
+
+    let target = std::env::var("TARGET").unwrap_or_default();
+    if !target.contains("android") {
+        return;
+    }
+    println!("cargo:rustc-link-lib=nativewindow");
+
+    let ndk = std::env::var("ANDROID_NDK_HOME")
+        .or_else(|_| std::env::var("ANDROID_NDK_ROOT"))
+        .or_else(|_| std::env::var("NDK_HOME"));
+    let Ok(ndk) = ndk else { return };
+    let prebuilt = std::path::Path::new(&ndk).join("toolchains/llvm/prebuilt");
+    let Ok(hosts) = std::fs::read_dir(&prebuilt) else { return };
+    for host in hosts.flatten() {
+        let stub_dir = host
+            .path()
+            .join("sysroot/usr/lib/aarch64-linux-android/26");
+        if stub_dir.join("libnativewindow.so").is_file() {
+            println!("cargo:rustc-link-search=native={}", stub_dir.display());
+            return;
+        }
+    }
+}

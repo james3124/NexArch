@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use gfx_android::AndroidSurface;
 use gfx_android::ffi::{
     ANativeWindow_fromSurface, ANativeWindow_getHeight, ANativeWindow_getWidth,
-    ANativeWindow_release, nativewindow_loaded,
+    ANativeWindow_release,
 };
 use gfx_core::{InputEvent, InputRing, Surface};
 use jni::JNIEnv;
@@ -420,16 +420,7 @@ fn create(
     // SAFETY: `env` and `surface` are live JNI references for this call.
     let window = unsafe { ANativeWindow_fromSurface(env, surface) };
     if window.is_null() {
-        // Distinguish "surface really invalid" (3) from "nativewindow
-        // symbols unresolved" (5): the latter means dlopen/dlsym
-        // failed in the app namespace — the 2026-12-12 device
-        // diagnostic. Kotlin records which code arrived.
-        let code = if nativewindow_loaded() {
-            ERR_SURFACE_INVALID
-        } else {
-            ERR_INTERNAL
-        };
-        LAST_ERROR.store(code, Ordering::Release);
+        LAST_ERROR.store(ERR_SURFACE_INVALID, Ordering::Release);
         return 0;
     }
     let mut w = width.max(0) as u32;
