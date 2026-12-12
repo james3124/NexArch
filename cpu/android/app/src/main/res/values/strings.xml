@@ -135,7 +135,7 @@
     <string name="play_keyboard">Keyboard</string>
     <string name="play_edit_touch_controls">Edit touch controls</string>
     <string name="play_menu">" Menu"</string>
-    <string name="play_session_d_02d">Session %d:%02d</string>
+    <string name="play_session_d_02d">Session %1$d:%2$02d</string>
     <string name="play_paused">Paused</string>
     <string name="play_play_again">Play again</string>
     <string name="play_back">Back</string>
@@ -148,7 +148,7 @@
     <string name="play_delete">Delete</string>
     <string name="play_save_layout">Save layout</string>
     <string name="profile_loading_profile">Loading profile…</string>
-    <string name="profile_one_argument_per_line_exe_and_dir_expand">One argument per line (%EXE% and %DIR% expand)</string>
+    <string name="profile_one_argument_per_line_exe_and_dir_expand">One argument per line (%%EXE%% and %%DIR%% expand)</string>
     <string name="profile_key_value_per_line">KEY=value per line</string>
     <string name="profile_save_profile">Save profile</string>
     <string name="profile_reset_to_defaults">Reset to defaults</string>
