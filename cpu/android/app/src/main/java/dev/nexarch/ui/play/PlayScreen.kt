@@ -216,8 +216,16 @@ private fun PlaySession(
     LaunchedEffect(nexView) {
         nexView.onSessionError = { code ->
             lastBridgeError = code
+            // Persist the code so the session row carries the failure
+            // even if later telemetry polls read 0 (guard-audit #2).
+            sessionFailureCode = code
             if (errorText == null) {
-                errorText = SessionHandle.errorMessage(code)
+                errorText = if (!NexBridge.available) {
+                    "Engine library failed to load: " +
+                        (NexBridge.loadFailureMessage() ?: "unknown error")
+                } else {
+                    SessionHandle.errorMessage(code)
+                }
             }
         }
     }
@@ -414,7 +422,11 @@ private fun PlaySession(
             val next = SessionHandle.telemetry()
             telemetry = next
             audioStats = SessionHandle.audioStats()
-            lastBridgeError = SessionHandle.lastError()
+            // Don't overwrite a create-failure code with the 0
+            // default SessionHandle returns when unavailable (#2).
+            if (NexBridge.available) {
+                lastBridgeError = SessionHandle.lastError()
+            }
             if (lastStepsAtMs > 0 && next.sessionMs > lastStepsAtMs) {
                 stepsPerSecond =
                     (next.steps - lastSteps) * 1000 / (next.sessionMs - lastStepsAtMs)
@@ -622,7 +634,7 @@ private fun PlaySession(
                 value = imeText,
                 onValueChange = { new ->
                     if (!NexBridge.available) {
-                        imeText = new
+                        imeText = if (new.length > 32) "" else new
                         return@BasicTextField
                     }
                     fun backspace(count: Int) {
@@ -1060,7 +1072,12 @@ private fun PlaySession(
                             val currentGame = game
                             if (currentGame != null) {
                                 scope.launch(Dispatchers.IO) {
-                                    val bytes = NexBridge.nativeCaptureFrame(512, 512)
+                                    val bytes = if (NexBridge.available) {
+                                        runCatching { NexBridge.nativeCaptureFrame(512, 512) }
+                                            .getOrNull()
+                                    } else {
+                                        null
+                                    }
                                     if (bytes != null && bytes.isNotEmpty()) {
                                         container.coverStore.saveCapture(
                                             File(currentGame.folderPath),
@@ -1108,6 +1125,17 @@ private fun PlaySession(
                 }
                 Button(
                     onClick = {
+                        // Bridge-missing dead-end guard (guard-audit #1):
+                        // never enter launched state without a session —
+                        // the Starting spinner could never resolve.
+                        if (!NexBridge.available) {
+                            sessionFailureCode = 5
+                            lastBridgeError = 5
+                            errorText =
+                                "Engine library failed to load: " +
+                                    (NexBridge.loadFailureMessage() ?: "unknown error")
+                            return@Button
+                        }
                         nexView.setProfile(preset.code)
                         if (NexBridge.available) {
                             NexBridge.nativeSetStepBudget(preset.stepsPerFrame)

@@ -30,7 +30,8 @@ class LogPump(private val scope: CoroutineScope) {
                     writer.flush()
                 }
                 while (isActive) {
-                    val chunk = NexBridge.nativeDrainLog(MAX_CHUNK_BYTES)
+                    val chunk = runCatching { NexBridge.nativeDrainLog(MAX_CHUNK_BYTES) }
+                        .getOrNull()
                     if (!chunk.isNullOrEmpty()) {
                         writer.write(chunk)
                         writer.flush()

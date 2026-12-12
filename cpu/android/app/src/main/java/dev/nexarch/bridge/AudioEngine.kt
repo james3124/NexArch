@@ -127,7 +127,7 @@ class AudioEngine(
                 delay(10)
                 continue
             }
-            val available = NexBridge.nativeAudioAvailable()
+            val available = runCatching { NexBridge.nativeAudioAvailable() }.getOrDefault(0)
             if (available <= 0) {
                 if (playing) {
                     runCatching { track.pause(); track.flush() }
@@ -136,7 +136,7 @@ class AudioEngine(
                 delay(5)
                 continue
             }
-            val copied = NexBridge.nativeReadAudio(chunk)
+            val copied = runCatching { NexBridge.nativeReadAudio(chunk) }.getOrDefault(0)
             if (copied > 0) {
                 if (!playing) {
                     runCatching { track.play() }

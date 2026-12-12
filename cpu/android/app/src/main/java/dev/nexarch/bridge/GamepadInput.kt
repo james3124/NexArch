@@ -170,8 +170,8 @@ object GamepadInput {
     }
 
     private fun send(deviceId: Int, state: PadState) {
-        if (!NexBridge.available) return
         state.dirty = false
+        if (!NexBridge.available) return
         var mask = state.mask
         if (state.hatX <= -0.5f) mask = mask or XI_DPAD_LEFT
         if (state.hatX >= 0.5f) mask = mask or XI_DPAD_RIGHT
