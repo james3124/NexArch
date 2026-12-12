@@ -148,7 +148,29 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         session = NexBridge.nativeCreate(surface, launchParams, w, h, refreshHz)
         if (session == 0L) {
             val code = runCatching { NexBridge.nativeLastError() }.getOrDefault(5)
+            recordCreateFailure(code, surface, w, h)
             onSessionError?.invoke(code)
+        }
+    }
+
+    /**
+     * Persist create-failure detail into the diagnostics export
+     * (tombstone dir ships in every bundle, §16.4): distinguishes
+     * bridge code 3 (surface invalid) from 5 (nativewindow symbols
+     * unresolved — see android.rs create()) and records view/surface
+     * geometry at the failing call.
+     */
+    private fun recordCreateFailure(code: Int, surface: Surface, w: Int, h: Int) {
+        runCatching {
+            val dir = java.io.File(context.filesDir, "diagnostics").apply { mkdirs() }
+            val exeName = launchParams.firstOrNull { it.startsWith("exe=") }
+                ?.substringAfterLast('/') ?: "?"
+            java.io.File(dir, "create-failure.txt").appendText(
+                "${System.currentTimeMillis()} code=$code exe=$exeName " +
+                    "surfaceValid=${surface.isValid} view=${width}x$height " +
+                    "requested=${w}x$h refreshHz=$refreshHz " +
+                    "bridgeAvailable=${NexBridge.available}\n",
+            )
         }
     }
 

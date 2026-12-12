@@ -130,6 +130,12 @@ fn fns() -> Option<&'static NativeWindowFns> {
     FNS.get_or_init(load_fns).as_ref()
 }
 
+/// True when libnativewindow loaded and every symbol resolved.
+/// Diagnostics surface (create-failure classification, 2026-12-12).
+pub fn nativewindow_loaded() -> bool {
+    fns().is_some()
+}
+
 /// `ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject)`
 ///
 /// Acquires a reference; balance with `ANativeWindow_release`.
