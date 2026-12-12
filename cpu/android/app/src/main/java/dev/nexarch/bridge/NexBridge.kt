@@ -8,9 +8,36 @@ import android.view.Surface
  * export in `crates/android-bridge`.
  */
 object NexBridge {
+
+    /**
+     * True only when the native library loaded successfully.
+     * Guarded load (2026-12-12 tombstone): an unguarded
+     * `System.loadLibrary` in `<clinit>` poisoned the class on any
+     * dlopen failure, crashing every later touch (play surface,
+     * diagnostics export) with NoClassDefFoundError. Callers must
+     * check [available] before invoking natives; SessionHandle
+     * already degrades via runCatching.
+     */
+    @Volatile
+    var available: Boolean = false
+        private set
+
+    @Volatile
+    private var loadError: Throwable? = null
+
     init {
-        System.loadLibrary("nexarch_android_bridge")
+        try {
+            System.loadLibrary("nexarch_android_bridge")
+            available = true
+        } catch (t: Throwable) {
+            loadError = t
+            available = false
+            dev.nexarch.util.ShellLog.log("bridge", "loadLibrary failed: ${t.message}")
+        }
     }
+
+    /** Why the native library failed to load, if it did. */
+    fun loadFailureMessage(): String? = loadError?.message
 
     // --- lifecycle ---------------------------------------------------
     @JvmStatic

@@ -65,6 +65,12 @@ impl ARect {
 pub const WINDOW_FORMAT_RGBA_8888: i32 = 1;
 pub const WINDOW_FORMAT_RGB_565: i32 = 4;
 
+// ANativeWindow_* live in libnativewindow.so. The link attribute is
+// load-bearing: without it the cdylib has no DT_NEEDED for
+// libnativewindow and dlopen fails at loadLibrary time with
+// "cannot locate symbol ANativeWindow_fromSurface" (Android 13,
+// Infinix X6525 — crash tombstone 2026-12-12). Do not remove.
+#[link(name = "nativewindow")]
 unsafe extern "C" {
     /// `ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject)`
     ///

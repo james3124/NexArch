@@ -141,6 +141,7 @@ object GamepadInput {
     fun onDeviceRemoved(deviceId: Int) {
         val slot = slotByDevice.remove(deviceId) ?: return
         pads.remove(deviceId)
+        if (!NexBridge.available) return
         NexBridge.nativeGamepad(
             floatArrayOf(slot.toFloat(), 0f, 0f, 0f, 0f, 0f, 0f, 0f),
         )
@@ -154,7 +155,7 @@ object GamepadInput {
             val eldest = slotByDevice.keys.first()
             val evictedSlot = slotByDevice.remove(eldest)
             pads.remove(eldest)
-            if (evictedSlot != null) {
+            if (evictedSlot != null && NexBridge.available) {
                 NexBridge.nativeGamepad(
                     floatArrayOf(evictedSlot.toFloat(), 0f, 0f, 0f, 0f, 0f, 0f, 0f),
                 )
@@ -169,6 +170,7 @@ object GamepadInput {
     }
 
     private fun send(deviceId: Int, state: PadState) {
+        if (!NexBridge.available) return
         state.dirty = false
         var mask = state.mask
         if (state.hatX <= -0.5f) mask = mask or XI_DPAD_LEFT

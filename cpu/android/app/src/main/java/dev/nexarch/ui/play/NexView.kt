@@ -109,6 +109,7 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     /** 0 = low, 1 = medium, 2 = high translation budget. */
     fun setProfile(code: Int) {
+        if (!NexBridge.available) return
         NexBridge.nativeSetProfileCode(code)
     }
 
@@ -130,6 +131,16 @@ class NexView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun startSession(surface: Surface) {
         if (session != 0L) return
+        if (!NexBridge.available) {
+            // Native library failed to load: surface the failure
+            // card instead of crashing the process (§16.3).
+            dev.nexarch.util.ShellLog.log(
+                "session",
+                "native bridge unavailable: ${NexBridge.loadFailureMessage()}",
+            )
+            onSessionError?.invoke(5)
+            return
+        }
         lastSurface = surface
         val w = widthPx.takeIf { it > 0 } ?: this.width
         val h = heightPx.takeIf { it > 0 } ?: this.height

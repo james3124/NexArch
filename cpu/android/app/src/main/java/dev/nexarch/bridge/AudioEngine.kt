@@ -40,6 +40,7 @@ class AudioEngine(
 
     fun start() {
         if (job != null) return
+        if (!NexBridge.available) return
         val sampleRate = 48_000
         val minBuffer = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -71,7 +72,7 @@ class AudioEngine(
 
     fun setEnabled(enabled: Boolean) {
         enabledState = enabled
-        NexBridge.nativeSetAudioEnabled(enabled)
+        if (NexBridge.available) NexBridge.nativeSetAudioEnabled(enabled)
         if (enabled) {
             track?.play()
         } else {

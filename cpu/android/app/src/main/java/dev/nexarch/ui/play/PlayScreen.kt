@@ -291,6 +291,7 @@ private fun PlaySession(
     )
 
     fun sendTouch(action: Int, pointer: Int) {
+        if (!NexBridge.available) return
         NexBridge.nativeTouch(action, pointer, cursor.x, cursor.y)
     }
 
@@ -571,7 +572,7 @@ private fun PlaySession(
                 }
             }
             PlayInputRouter.keyHandler = { event ->
-                if (menuOpenNow || editingNow) {
+                if (menuOpenNow || editingNow || !NexBridge.available) {
                     false
                 } else if (GamepadInput.onKey(event)) {
                     true
@@ -620,6 +621,10 @@ private fun PlaySession(
             androidx.compose.foundation.text.BasicTextField(
                 value = imeText,
                 onValueChange = { new ->
+                    if (!NexBridge.available) {
+                        imeText = new
+                        return@BasicTextField
+                    }
                     fun backspace(count: Int) {
                         // PC scan code 0x0E = Backspace (§12.3 soft keys
                         // are key events, not committed text).
@@ -749,7 +754,9 @@ private fun PlaySession(
                     val pointer = if (kind == dev.nexarch.domain.session.TouchControlKind.RIGHT_CLICK) 1 else 0
                     sendTouch(if (down) 0 else 1, pointer)
                 },
-                onKeyButton = { scanCode, down -> NexBridge.nativeKey(scanCode, down) },
+                onKeyButton = { scanCode, down ->
+                    if (NexBridge.available) NexBridge.nativeKey(scanCode, down)
+                },
             )
         }
 
@@ -1076,7 +1083,7 @@ private fun PlaySession(
                             onClick = {
                                 preset = option
                                 lastInteractionAt = System.currentTimeMillis()
-                                if (launched) {
+                                if (launched && NexBridge.available) {
                                     NexBridge.nativeSetProfileCode(option.code)
                                     NexBridge.nativeSetStepBudget(option.stepsPerFrame)
                                 }
@@ -1102,7 +1109,9 @@ private fun PlaySession(
                 Button(
                     onClick = {
                         nexView.setProfile(preset.code)
-                        NexBridge.nativeSetStepBudget(preset.stepsPerFrame)
+                        if (NexBridge.available) {
+                            NexBridge.nativeSetStepBudget(preset.stepsPerFrame)
+                        }
                         launched = true
                         lastInteractionAt = System.currentTimeMillis()
                         errorText = null

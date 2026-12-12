@@ -20,6 +20,7 @@ class LogPump(private val scope: CoroutineScope) {
     private var job: Job? = null
 
     fun start(logFile: File, tag: String? = null) {
+        if (!NexBridge.available) return
         stop()
         job = scope.launch(Dispatchers.IO) {
             logFile.parentFile?.mkdirs()
