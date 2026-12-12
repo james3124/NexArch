@@ -65,40 +65,114 @@ impl ARect {
 pub const WINDOW_FORMAT_RGBA_8888: i32 = 1;
 pub const WINDOW_FORMAT_RGB_565: i32 = 4;
 
-// ANativeWindow_* live in libnativewindow.so. The link attribute is
-// load-bearing: without it the cdylib has no DT_NEEDED for
-// libnativewindow and dlopen fails at loadLibrary time with
-// "cannot locate symbol ANativeWindow_fromSurface" (Android 13,
-// Infinix X6525 — crash tombstone 2026-12-12). Do not remove.
-#[link(name = "nativewindow")]
-unsafe extern "C" {
-    /// `ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject)`
-    ///
-    /// Acquires a reference; balance with [`ANativeWindow_release`].
-    pub fn ANativeWindow_fromSurface(
-        env: *mut jni::sys::JNIEnv,
-        surface: jni::sys::jobject,
-    ) -> *mut ANativeWindow;
+// ANativeWindow_* live in libnativewindow.so, whose NDK stub only
+// exists at API 26+. cargo-ndk defaults to API 21, so a link-time
+// dependency (`-lnativewindow`) fails to link there, while no
+// dependency at all fails at dlopen time (RTLD_NOW) with
+// "cannot locate symbol ANativeWindow_fromSurface" (crash tombstone
+// 2026-12-12, Android 13 Infinix X6525). Resolve the symbols lazily
+// with dlopen/dlsym instead: no DT_NEEDED entry is required, it
+// works at every API level >= 26 (the app's minSdk), and a missing
+// library/symbol degrades to the null/error returns callers already
+// handle.
+type FnFromSurface =
+    unsafe extern "C" fn(*mut jni::sys::JNIEnv, jni::sys::jobject) -> *mut ANativeWindow;
+type FnRelease = unsafe extern "C" fn(*mut ANativeWindow);
+type FnGetSize = unsafe extern "C" fn(*mut ANativeWindow) -> i32;
+type FnSetGeometry = unsafe extern "C" fn(*mut ANativeWindow, i32, i32, i32) -> i32;
+type FnLock =
+    unsafe extern "C" fn(*mut ANativeWindow, *mut ANativeWindow_Buffer, *mut ARect) -> i32;
+type FnUnlock = unsafe extern "C" fn(*mut ANativeWindow) -> i32;
 
-    pub fn ANativeWindow_release(window: *mut ANativeWindow);
+struct NativeWindowFns {
+    from_surface: FnFromSurface,
+    release: FnRelease,
+    get_width: FnGetSize,
+    get_height: FnGetSize,
+    set_buffers_geometry: FnSetGeometry,
+    lock: FnLock,
+    unlock_and_post: FnUnlock,
+}
 
-    pub fn ANativeWindow_getWidth(window: *mut ANativeWindow) -> i32;
+static FNS: std::sync::OnceLock<Option<NativeWindowFns>> = std::sync::OnceLock::new();
 
-    pub fn ANativeWindow_getHeight(window: *mut ANativeWindow) -> i32;
+fn load_fns() -> Option<NativeWindowFns> {
+    unsafe {
+        let handle = libc::dlopen(
+            b"libnativewindow.so\0".as_ptr().cast::<libc::c_char>(),
+            libc::RTLD_NOW,
+        );
+        if handle.is_null() {
+            return None;
+        }
+        macro_rules! sym {
+            ($name:expr, $t:ty) => {{
+                let p = libc::dlsym(handle, $name.as_ptr().cast::<libc::c_char>());
+                if p.is_null() {
+                    return None;
+                }
+                core::mem::transmute::<*mut libc::c_void, $t>(p)
+            }};
+        }
+        Some(NativeWindowFns {
+            from_surface: sym!(b"ANativeWindow_fromSurface\0", FnFromSurface),
+            release: sym!(b"ANativeWindow_release\0", FnRelease),
+            get_width: sym!(b"ANativeWindow_getWidth\0", FnGetSize),
+            get_height: sym!(b"ANativeWindow_getHeight\0", FnGetSize),
+            set_buffers_geometry: sym!(b"ANativeWindow_setBuffersGeometry\0", FnSetGeometry),
+            lock: sym!(b"ANativeWindow_lock\0", FnLock),
+            unlock_and_post: sym!(b"ANativeWindow_unlockAndPost\0", FnUnlock),
+        })
+    }
+}
 
-    pub fn ANativeWindow_setBuffersGeometry(
-        window: *mut ANativeWindow,
-        width: i32,
-        height: i32,
-        format: i32,
-    ) -> i32;
+fn fns() -> Option<&'static NativeWindowFns> {
+    FNS.get_or_init(load_fns).as_ref()
+}
 
-    /// `in_out_dirty_bounds` may be null; otherwise it is an in/out `ARect`.
-    pub fn ANativeWindow_lock(
-        window: *mut ANativeWindow,
-        out_buffer: *mut ANativeWindow_Buffer,
-        in_out_dirty_bounds: *mut ARect,
-    ) -> i32;
+/// `ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject)`
+///
+/// Acquires a reference; balance with `ANativeWindow_release`.
+/// Returns null when libnativewindow is unavailable.
+pub unsafe fn ANativeWindow_fromSurface(
+    env: *mut jni::sys::JNIEnv,
+    surface: jni::sys::jobject,
+) -> *mut ANativeWindow {
+    fns().map_or(core::ptr::null_mut(), |f| unsafe { (f.from_surface)(env, surface) })
+}
 
-    pub fn ANativeWindow_unlockAndPost(window: *mut ANativeWindow) -> i32;
+pub unsafe fn ANativeWindow_release(window: *mut ANativeWindow) {
+    if let Some(f) = fns() {
+        unsafe { (f.release)(window) }
+    }
+}
+
+pub unsafe fn ANativeWindow_getWidth(window: *mut ANativeWindow) -> i32 {
+    fns().map_or(0, |f| unsafe { (f.get_width)(window) })
+}
+
+pub unsafe fn ANativeWindow_getHeight(window: *mut ANativeWindow) -> i32 {
+    fns().map_or(0, |f| unsafe { (f.get_height)(window) })
+}
+
+pub unsafe fn ANativeWindow_setBuffersGeometry(
+    window: *mut ANativeWindow,
+    width: i32,
+    height: i32,
+    format: i32,
+) -> i32 {
+    fns().map_or(-1, |f| unsafe { (f.set_buffers_geometry)(window, width, height, format) })
+}
+
+/// `in_out_dirty_bounds` may be null; otherwise it is an in/out `ARect`.
+pub unsafe fn ANativeWindow_lock(
+    window: *mut ANativeWindow,
+    out_buffer: *mut ANativeWindow_Buffer,
+    in_out_dirty_bounds: *mut ARect,
+) -> i32 {
+    fns().map_or(-1, |f| unsafe { (f.lock)(window, out_buffer, in_out_dirty_bounds) })
+}
+
+pub unsafe fn ANativeWindow_unlockAndPost(window: *mut ANativeWindow) -> i32 {
+    fns().map_or(-1, |f| unsafe { (f.unlock_and_post)(window) })
 }
