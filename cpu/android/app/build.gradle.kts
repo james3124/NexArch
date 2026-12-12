@@ -110,6 +110,10 @@ if (!project.hasProperty("skipCargo")) {
             val cmd = mutableListOf(
                 "cargo", "ndk",
                 "-t", "arm64-v8a",
+                // API 26+: libnativewindow stub exists only from
+                // API 26 in the NDK sysroot; the bridge links it
+                // (ANativeWindow_*). Matches minSdk 26.
+                "-p", "26",
                 "-o", "android/app/src/main/jniLibs",
                 "build",
             )
