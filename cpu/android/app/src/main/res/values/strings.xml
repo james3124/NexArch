@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">NexArch Shell</string>
-    <string name="library_title">NexArch Shell</string>
+    <string name="app_name">NexArch</string>
+    <string name="library_title">NexArch</string>
     <string name="library_empty_title">No games yet</string>
     <string name="library_empty_body">Games stay where they are on your device — NexArch plays them from their own folders.</string>
     <string name="add_game">Add game</string>
@@ -13,7 +13,7 @@
     <string name="profile_low">Low</string>
     <string name="profile_medium">Medium</string>
     <string name="profile_high">High</string>
-    <string name="onboarding_welcome_title">Welcome to NexArch Shell</string>
+    <string name="onboarding_welcome_title">Welcome to NexArch</string>
     <string name="onboarding_welcome_body">Play your Windows games on this device. Games stay where they are on your device — NexArch plays them from their own folders.</string>
     <string name="onboarding_continue">Continue</string>
     <string name="onboarding_storage_title">Storage access</string>
@@ -206,5 +206,5 @@
     <string name="play_kind_line">Kind: %1$s</string>
     <string name="play_key_line">Key: %1$s</string>
     <string name="settings_reset_title">Reset %1$s settings?</string>
-    <string name="settings_about_body">NexArch Shell %1$s\nEngine: %2$s (NexArch compatibility layer — CPU core, Win32 surface, D3D11/D3D12, audio, input).\nGames are played in place from their own folders. No network use, no accounts.\n\nLicences: AndroidX, Material 3, Room, DataStore, Kotlin coroutines and JUnit are distributed under the Apache License 2.0. The NexArch engine is distributed under the project\'s own licence terms (see the repository).</string>
+    <string name="settings_about_body">NexArch %1$s\nEngine: %2$s (NexArch compatibility layer — CPU core, Win32 surface, D3D11/D3D12, audio, input).\nGames are played in place from their own folders. No network use, no accounts.\n\nLicences: AndroidX, Material 3, Room, DataStore, Kotlin coroutines and JUnit are distributed under the Apache License 2.0. The NexArch engine is distributed under the project\'s own licence terms (see the repository).</string>
 </resources>
