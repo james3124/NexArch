@@ -125,6 +125,13 @@ impl HandleTable {
         current
     }
 
+    /// Canonical (direct) handle behind `handle`, resolving
+    /// duplication aliases. Identity for direct/unknown handles.
+    #[must_use]
+    pub fn canonical(&self, handle: u64) -> u64 {
+        self.resolve_alias(handle)
+    }
+
     /// Whether `handle` is a duplicated (alias) handle.
     #[must_use]
     pub fn is_alias(&self, handle: u64) -> bool {

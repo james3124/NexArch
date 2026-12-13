@@ -988,9 +988,9 @@ mod tests {
             Some(ExceptionFormat::Msvc)
         );
 
-        let mut lsda = vec![0x04];
+        let mut lsda = vec![0x03];
         lsda.extend_from_slice(&word(0x5000)); // LP base
-        lsda.push(0x04); // call-site encoding
+        lsda.push(0x03); // call-site encoding (udata4)
         lsda.push(16);
         for value in [0u32, 0x40, 0x80, 0] {
             lsda.extend_from_slice(&word(value));
@@ -1109,9 +1109,9 @@ mod tests {
 
     #[test]
     fn gcc_landing_pad_selection() {
-        let mut lsda = vec![0x04];
+        let mut lsda = vec![0x03];
         lsda.extend_from_slice(&word(0x5000_0000)); // absolute LP base
-        lsda.push(0x04);
+        lsda.push(0x03);
         lsda.push(16);
         for value in [0u32, 0x40, 0x80, 1] {
             lsda.extend_from_slice(&word(value));

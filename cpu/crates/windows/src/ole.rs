@@ -164,13 +164,19 @@ fn read_ptr(mem: &dyn GuestMemory, arch: GuestArch, at: u64) -> u64 {
     }
 }
 
+/// Upper bound on BSTR/HSTRING lengths read from guest memory: the
+/// length prefix is guest-controlled, so an uncapped read loop (or
+/// preallocation) is a host hang/OOM vector.
+const MAX_GUEST_STRING_UNITS: u64 = 1 << 20;
+
 fn read_bstr(mem: &dyn GuestMemory, ptr: u64) -> Vec<u16> {
-    if ptr == 0 {
+    if ptr < 4 {
         return Vec::new();
     }
     let byte_len = u64::from(mem.read_u32(ptr - 4).unwrap_or(0));
-    let mut units = Vec::with_capacity((byte_len / 2) as usize);
-    for i in 0..byte_len / 2 {
+    let count = (byte_len / 2).min(MAX_GUEST_STRING_UNITS);
+    let mut units = Vec::with_capacity(count as usize);
+    for i in 0..count {
         match mem.read_u16(ptr + i * 2) {
             Ok(unit) => units.push(unit),
             Err(_) => break,
@@ -703,25 +709,51 @@ impl Win32 {
             let data = self.ole_read_ptr(src + src_ptr_at);
             if data != 0 && count > 0 {
                 let element = if vt & 0x1000 != 0 { vt & 0x0fff } else { VT_UI1 };
+                let ptr_bytes = self.arch().bytes() as u64;
+                // Complete element sizes (was: everything unlisted got
+                // size 1 — truncated copies + shallow string vectors).
                 let element_size = match element {
-                    VT_UI1 => 1,
-                    VT_UI2 => 2,
-                    VT_UI4 | VT_I4 | VT_R4 => 4,
-                    VT_UI8 | VT_I8 | VT_R8 => 8,
+                    VT_UI1 | VT_I1 => 1,
+                    VT_UI2 | VT_I2 | VT_BOOL => 2,
+                    VT_UI4 | VT_I4 | VT_R4 | VT_ERROR | VT_INT | VT_UINT => 4,
+                    VT_UI8 | VT_I8 | VT_R8 | VT_FILETIME | 6 => 8, // VT_CY = 6
+                    VT_CLSID => 16,
+                    VT_BSTR | VT_LPSTR | VT_LPWSTR => ptr_bytes,
                     _ => 1,
                 };
                 let length = u64::from(count) * element_size;
-                let mut bytes = vec![0u8; length.min(1 << 24) as usize];
-                if self.memory.read(data, &mut bytes).is_err() {
-                    return E_INVALIDARG;
-                }
-                let copy = self.task_alloc(bytes.len() as u64);
-                if copy == 0 {
+                if length > (1 << 24) {
                     return E_OUTOFMEMORY;
                 }
-                let _ = self.memory.write(copy, &bytes);
-                let _ = self.memory.write_u32(dest + VALUE_OFFSET, count);
-                self.ole_write_ptr(dest + src_ptr_at, copy);
+                if element == VT_BSTR {
+                    // Deep-copy each BSTR element (shallow pointer
+                    // copies would double-own the strings).
+                    let copy = self.task_alloc(length);
+                    if copy == 0 {
+                        return E_OUTOFMEMORY;
+                    }
+                    for i in 0..count {
+                        let at = data + u64::from(i) * ptr_bytes;
+                        let src_bstr = self.ole_read_ptr(at);
+                        let units = read_bstr(&self.memory, src_bstr);
+                        let copied_bstr = alloc_hstring(self, &units);
+                        self.ole_write_ptr(copy + u64::from(i) * ptr_bytes, copied_bstr);
+                    }
+                    let _ = self.memory.write_u32(dest + VALUE_OFFSET, count);
+                    self.ole_write_ptr(dest + src_ptr_at, copy);
+                } else {
+                    let mut bytes = vec![0u8; length as usize];
+                    if self.memory.read(data, &mut bytes).is_err() {
+                        return E_INVALIDARG;
+                    }
+                    let copy = self.task_alloc(bytes.len() as u64);
+                    if copy == 0 {
+                        return E_OUTOFMEMORY;
+                    }
+                    let _ = self.memory.write(copy, &bytes);
+                    let _ = self.memory.write_u32(dest + VALUE_OFFSET, count);
+                    self.ole_write_ptr(dest + src_ptr_at, copy);
+                }
             }
             let _ = self.memory.write_u16(dest, vt);
             return S_OK;
@@ -1059,7 +1091,7 @@ fn windows_create_string(w: &mut Win32, args: &[u64]) -> u64 {
     let src = arg(args, 0);
     let len = arg(args, 1) as usize;
     let out = arg(args, 2);
-    if out == 0 || (src == 0 && len > 0) {
+    if out == 0 || (src == 0 && len > 0) || len as u64 > MAX_GUEST_STRING_UNITS {
         return 0x8007_0057;
     }
     let units: Vec<u16> = (0..len)

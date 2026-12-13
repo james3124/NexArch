@@ -4232,9 +4232,17 @@ impl GlCompat {
         let mut bytes = Vec::with_capacity(w as usize * h as usize * 4);
         for row in 0..h {
             // GL origin is bottom-left; the CPU framebuffer is top-down.
-            let fb_y = self.framebuffer.height as i32 - 1 - y - row as i32;
+            // Checked arithmetic: guest x/y are i32s (i32::MAX + col
+            // overflowed in debug builds).
+            let fb_y = (self.framebuffer.height as i32)
+                .checked_sub(1)
+                .and_then(|v| v.checked_sub(y))
+                .and_then(|v| v.checked_sub(row as i32));
             for col in 0..w {
-                let pixel = self.framebuffer.pixel(x + col as i32, fb_y).unwrap_or(0);
+                let pixel = match (x.checked_add(col as i32), fb_y) {
+                    (Some(px), Some(fy)) => self.framebuffer.pixel(px, fy).unwrap_or(0),
+                    _ => 0,
+                };
                 bytes.extend_from_slice(&[
                     (pixel & 0xFF) as u8,
                     ((pixel >> 8) & 0xFF) as u8,

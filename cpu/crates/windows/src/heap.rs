@@ -73,6 +73,10 @@ pub struct HeapManager {
     heaps: Vec<Heap>,
     next_handle: u64,
     next_base: u64,
+    /// Bases recycled from destroyed heaps (HIGH-3): without reuse the
+    /// monotonic 256 MiB stride exhausted the guest address space
+    /// after ~16 create/destroy cycles on x86 guests.
+    free_bases: Vec<u64>,
     allocations: u64,
     frees: u64,
 }
@@ -91,6 +95,7 @@ impl HeapManager {
             heaps: Vec::new(),
             next_handle: DEFAULT_HEAP_HANDLE + HANDLE_STRIDE,
             next_base: DEFAULT_HEAP_BASE + HEAP_STRIDE,
+            free_bases: Vec::new(),
             allocations: 0,
             frees: 0,
         };
@@ -110,8 +115,15 @@ impl HeapManager {
         self.next_handle = handle
             .checked_add(HANDLE_STRIDE)
             .ok_or(NexError::OutOfMemory)?;
-        let base = self.next_base;
-        self.next_base = base.checked_add(HEAP_STRIDE).ok_or(NexError::OutOfMemory)?;
+        let base = match self.free_bases.pop() {
+            Some(recycled) => recycled,
+            None => {
+                let base = self.next_base;
+                self.next_base =
+                    base.checked_add(HEAP_STRIDE).ok_or(NexError::OutOfMemory)?;
+                base
+            }
+        };
         let wanted = if maximum == 0 {
             DEFAULT_CAPACITY
         } else {
@@ -125,7 +137,9 @@ impl HeapManager {
     /// Destroy a heap and all of its blocks.
     pub fn destroy(&mut self, handle: u64) -> bool {
         if let Some(i) = self.heap_index(handle) {
-            self.heaps.remove(i);
+            let heap = self.heaps.remove(i);
+            // Recycle the arena base for the next HeapCreate (HIGH-3).
+            self.free_bases.push(heap.info.base);
             true
         } else {
             false

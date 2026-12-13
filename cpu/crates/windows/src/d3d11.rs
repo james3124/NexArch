@@ -5504,12 +5504,31 @@ fn com_release(win32: &mut Win32, args: &[u64]) -> u64 {
         None => 0,
     };
     if remove {
-        win32.com.objects.remove(&this);
+        // Free guest payload + object shell (HIGH-4). `data` is an
+        // owned allocation only for buffers/textures; for views it is
+        // the underlying resource object and for shaders the caller's
+        // bytecode — freeing either would corrupt live objects.
+        let removed = win32.com.objects.remove(&this);
+        if let Some(object) = &removed {
+            if matches!(
+                object.kind,
+                ComKind::Buffer | ComKind::Texture1D | ComKind::Texture2D | ComKind::Texture3D
+            ) && object.data != 0
+            {
+                let _ = win32.memory.free(object.data);
+            }
+        }
+        if this != 0 {
+            let _ = win32.memory.free(this);
+        }
         win32.com.contexts.remove(&this);
         win32.com.layouts.remove(&this);
         win32.com.states.remove(&this);
         win32.com.swapchains.remove(&this);
         win32.com.mapped.remove(&this);
+        win32.com.parsed_shaders.remove(&this);
+        win32.com.shared_handles.remove(&this);
+        win32.com.stream_outputs.remove(&this);
         win32
             .com
             .swapchain_buffers

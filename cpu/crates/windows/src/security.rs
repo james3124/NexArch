@@ -477,13 +477,37 @@ impl Win32 {
         };
         let x64 = self.security_arch() == GuestArch::X64;
         let sid_attr_size: usize = if x64 { 16 } else { 8 };
-        // Build the payload lazily per class; `needed` is reported even
-        // when the caller buffer is null/too small.
+        let ptr_size: usize = if x64 { 8 } else { 4 };
+        // Real TOKEN_INFORMATION_CLASS numbers (winnt.h) — the old map
+        // was invented (privileges at 4, default-DACL at 8, type at 18,
+        // level at 19), so correct guest queries failed or misread.
+        // Two-pass: compute `needed` WITHOUT allocating guest SID/ACL
+        // copies, so sizing queries (buffer==NULL) leak nothing.
+        let needed: usize = match class {
+            1 | 4 | 5 => sid_attr_size, // User / Owner / PrimaryGroup
+            2 => (if x64 { 8 } else { 4 }) + 3 * sid_attr_size, // Groups
+            3 => 4,                      // Privileges (count only, zero entries)
+            6 => ptr_size,               // DefaultDacl (PACL)
+            7 => 16,                     // Source (name[8] + LUID)
+            8 | 9 | 12 | 20 => 4,        // Type / ImpersonationLevel / SessionId / Elevation
+            _ => {
+                self.last_error = ERROR_INVALID_PARAMETER;
+                return 0;
+            }
+        };
+        if ret_ptr != 0 {
+            let _ = self.memory.write_u32(ret_ptr, needed as u32);
+        }
+        if buffer == 0 || capacity < needed {
+            self.last_error = 122; // ERROR_INSUFFICIENT_BUFFER
+            return 0;
+        }
+        // Build the payload lazily per class.
         let mut payload: Vec<u8> = Vec::new();
         let ok = match class {
-            1 | 5 | 6 => {
+            1 | 4 | 5 => {
                 let sid = match class {
-                    1 | 5 => state.user_sid.clone(),
+                    1 | 4 => state.user_sid.clone(),
                     _ => sandbox_users_sid(),
                 };
                 let sid_ptr = self.alloc_guest_bytes(&sid);
@@ -518,12 +542,17 @@ impl Win32 {
                 }
                 true
             }
-            4 => {
-                // TOKEN_PRIVILEGES with zero entries.
-                payload.resize(if x64 { 8 } else { 4 }, 0);
+            3 => {
+                // TOKEN_PRIVILEGES with zero entries (PrivilegeCount).
+                payload.resize(4, 0);
                 true
             }
-            8 => {
+            7 => {
+                // TOKEN_SOURCE: zeroed name + LUID.
+                payload.resize(16, 0);
+                true
+            }
+            6 => {
                 // TOKEN_DEFAULT_DACL: pointer to an empty ACL.
                 let acl = build_acl(&[]);
                 let acl_ptr = self.alloc_guest_bytes(&acl);
@@ -534,16 +563,19 @@ impl Win32 {
                 payload = if x64 { acl_ptr.to_le_bytes().to_vec() } else { (acl_ptr as u32).to_le_bytes().to_vec() };
                 true
             }
-            12 => {
-                payload = 0u32.to_le_bytes().to_vec(); // not elevated
+            12 | 20 => {
+                // TokenSessionId (0) / TokenElevation (not elevated).
+                payload = 0u32.to_le_bytes().to_vec();
                 true
             }
-            18 => {
+            8 => {
+                // TokenType: Primary=1, Impersonation=2.
                 let kind: u32 = if state.impersonation { 2 } else { 1 };
                 payload = kind.to_le_bytes().to_vec();
                 true
             }
-            19 => {
+            9 => {
+                // TokenImpersonationLevel.
                 payload = state.level.to_le_bytes().to_vec();
                 true
             }
@@ -556,14 +588,7 @@ impl Win32 {
             self.last_error = ERROR_NOT_ENOUGH_MEMORY;
             return 0;
         }
-        let needed = payload.len() as u32;
-        if ret_ptr != 0 {
-            let _ = self.memory.write_u32(ret_ptr, needed);
-        }
-        if buffer == 0 || capacity < payload.len() {
-            self.last_error = 122; // ERROR_INSUFFICIENT_BUFFER
-            return 0;
-        }
+        debug_assert_eq!(payload.len(), needed);
         let _ = self.memory.write(buffer, &payload);
         self.last_error = 0;
         1
@@ -1165,7 +1190,9 @@ impl Win32 {
         let acl = arg(args, 0);
         let length = arg(args, 1);
         let revision = arg(args, 2);
-        if acl == 0 || length < 8 || (revision != 2 && revision != 4) {
+        // ACL length is a u16 field (max 64 KiB); an uncapped guest
+        // length forced a huge host allocation before any validation.
+        if acl == 0 || length < 8 || length > u64::from(u16::MAX) || (revision != 2 && revision != 4) {
             self.last_error = ERROR_INVALID_PARAMETER;
             return 0;
         }
@@ -1478,15 +1505,17 @@ impl Win32 {
     }
 
     /// `InitializeSecurityContextW`.
+    ///
+    /// Params: 0 phCredential, 1 phContext, 2 pszTargetName,
+    /// 3 fContextReq, 4 Reserved1, 5 TargetDataRep, 6 pInput,
+    /// 7 Reserved2, 8 pOutput, 9 phNewContext (out), 10 ptsExpiry
+    /// (out, 8-byte TimeStamp). The old code wrote the context handle
+    /// to arg 8 (pOutput — corrupting the guest output descriptor)
+    /// and an expiry to a nonexistent arg 11.
     pub(crate) fn sspi_initialize_context(&mut self, args: &[u64]) -> u64 {
-        self.sspi_write_handle(arg(args, 8), 0);
+        self.sspi_write_handle(arg(args, 9), 0);
         if arg(args, 10) != 0 {
-            let _ = self.memory.write_u32(arg(args, 10), 0);
-        }
-        if arg(args, 11) != 0 {
-            let expiry = arg(args, 11);
-            let _ = self.memory.write_u64(expiry, 0);
-            let _ = self.memory.write_u64(expiry + 8, 0);
+            let _ = self.memory.write_u64(arg(args, 10), 0);
         }
         SEC_E_UNSUPPORTED_FUNCTION
     }
@@ -1815,14 +1844,14 @@ mod tests {
         );
         let token = read_ptr(&w, out);
         assert_ne!(token, 0);
-        // TokenType (18) = primary (1).
+        // TokenType (8) = primary (1).
         let buf = allocate(&mut w, 64);
         let ret = allocate(&mut w, 4);
         assert_eq!(
             w.dispatch(
                 "advapi32.dll",
                 "GetTokenInformation",
-                &[token, 18, buf, 64, ret]
+                &[token, 8, buf, 64, ret]
             ),
             Some(1)
         );
@@ -1854,7 +1883,7 @@ mod tests {
             w.dispatch(
                 "advapi32.dll",
                 "GetTokenInformation",
-                &[dup, 19, buf, 64, ret]
+                &[dup, 9, buf, 64, ret]
             ),
             Some(1)
         );

@@ -1398,6 +1398,10 @@ fn com_release(win32: &mut Win32, args: &[u64]) -> u64 {
                 }
             }
         }
+        // Free the 0x20 object shell too (HIGH-4).
+        if this != 0 {
+            let _ = win32.memory.free(this);
+        }
     }
     u64::from(refs)
 }

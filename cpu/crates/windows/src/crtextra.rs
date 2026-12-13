@@ -2200,18 +2200,25 @@ pub fn dispatch(win32: &mut Win32, key: &str, args: &[u64]) -> Option<u64> {
             u64::from(parse_integer(&text, 10, true).0 as i32 as u32)
         }
         "memicmp" => {
-            let count = arg(args, 2) as usize;
-            let mut a = vec![0u8; count];
-            let mut b = vec![0u8; count];
-            let _ = win32.memory.read(arg(args, 0), &mut a);
-            let _ = win32.memory.read(arg(args, 1), &mut b);
+            // Chunked compare: the guest count is uncapped input to
+            // two host allocations in the old version.
+            let count = arg(args, 2);
             let mut result = 0i64;
-            for (x, y) in a.iter().zip(b.iter()) {
-                let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
-                if x != y {
-                    result = i64::from(i32::from(x) - i32::from(y));
-                    break;
+            let mut offset = 0u64;
+            while offset < count && result == 0 {
+                let n = (count - offset).min(8192) as usize;
+                let mut a = vec![0u8; n];
+                let mut b = vec![0u8; n];
+                let _ = win32.memory.read(arg(args, 0) + offset, &mut a);
+                let _ = win32.memory.read(arg(args, 1) + offset, &mut b);
+                for (x, y) in a.iter().zip(b.iter()) {
+                    let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
+                    if x != y {
+                        result = i64::from(i32::from(x) - i32::from(y));
+                        break;
+                    }
                 }
+                offset += n as u64;
             }
             result as u64
         }

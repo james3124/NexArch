@@ -92,10 +92,12 @@ fn winhttp_get_proxy_for_url(win32: &mut Win32, args: &[u64]) -> u64 {
         win32.last_error = 87;
         return 0;
     }
+    // Zero the whole WINHTTP_PROXY_INFO (24 bytes x64 / 12 bytes x86)
+    // first: partial zeroing left the high half of lpszProxyBypass
+    // holding stale guest bytes.
+    let size = if win32.arch() == nexarch_common::GuestArch::X64 { 24 } else { 12 };
+    let _ = win32.memory.write(out, &vec![0u8; size]);
     let _ = win32.memory.write_u32(out, 3);
-    let ptr_at = if win32.arch() == nexarch_common::GuestArch::X64 { 8 } else { 4 };
-    let _ = win32.memory.write(out + 4, &vec![0u8; 8]);
-    let _ = win32.memory.write(out + 4 + ptr_at, &vec![0u8; ptr_at as usize]);
     1
 }
 

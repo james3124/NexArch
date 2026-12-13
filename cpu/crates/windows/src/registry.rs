@@ -378,6 +378,10 @@ struct OpenKey {
 pub struct RegistryStore {
     keys: BTreeMap<String, KeyData>,
     handles: BTreeMap<u64, OpenKey>,
+    /// Duplicated-handle aliases: alias handle → canonical handle
+    /// (registered by `DuplicateHandle`; aliases resolve for all
+    /// Reg*ByHandle operations).
+    aliases: BTreeMap<u64, u64>,
     backing_path: Option<PathBuf>,
 }
 
@@ -388,6 +392,7 @@ impl RegistryStore {
         let mut store = Self {
             keys: BTreeMap::new(),
             handles: BTreeMap::new(),
+            aliases: BTreeMap::new(),
             backing_path: None,
         };
         store.insert_hives();
@@ -884,17 +889,38 @@ impl RegistryStore {
         Ok(self.allocate_handle(&display, access, handles))
     }
 
+    /// Resolve a (possibly duplicated) handle to its canonical key.
+    fn resolve_alias(&self, handle: u64) -> u64 {
+        let mut current = handle;
+        for _ in 0..32 {
+            match self.aliases.get(&current) {
+                Some(&next) if next != current => current = next,
+                _ => break,
+            }
+        }
+        current
+    }
+
+    /// Register `alias` (from `DuplicateHandle`) as sharing the open
+    /// key behind `canonical`.
+    pub fn register_alias(&mut self, alias: u64, canonical: u64) {
+        let canonical = self.resolve_alias(canonical);
+        if alias != canonical && self.handles.contains_key(&canonical) {
+            self.aliases.insert(alias, canonical);
+        }
+    }
+
     /// Whether `handle` is a live key handle held by this store
     /// (predefined hive handles are not counted).
     #[must_use]
     pub fn is_open(&self, handle: u64) -> bool {
-        self.handles.contains_key(&handle)
+        self.handles.contains_key(&self.resolve_alias(handle))
     }
 
     /// Resolve a handle (real or predefined) to
     /// `(normalized path, access mask)`.  Predefined hives grant all access.
     pub fn resolve_handle(&self, handle: u64) -> RegResult<(String, u32)> {
-        if let Some(open) = self.handles.get(&handle) {
+        if let Some(open) = self.handles.get(&self.resolve_alias(handle)) {
             return Ok((open.path.clone(), open.access));
         }
         if let Some(hive) = predefined_hive(handle) {
@@ -908,6 +934,33 @@ impl RegistryStore {
     pub fn close_key(&mut self, handle: u64, handles: &mut HandleTable) -> RegResult<()> {
         if predefined_hive(handle).is_some() {
             return Err(RegError::InvalidHandle);
+        }
+        let canonical = self.resolve_alias(handle);
+        if handle != canonical {
+            self.aliases.remove(&handle);
+            let _ = handles.close(handle);
+            return Ok(());
+        }
+        // Canonical close with live aliases: promote the lowest one
+        // (mirrors HandleTable) so the key stays usable via the alias.
+        let promoted = self
+            .aliases
+            .iter()
+            .filter(|(_, target)| **target == canonical)
+            .map(|(alias, _)| *alias)
+            .min();
+        if let Some(promoted) = promoted {
+            if let Some(open) = self.handles.remove(&canonical) {
+                self.handles.insert(promoted, open);
+            }
+            self.aliases.remove(&promoted);
+            for target in self.aliases.values_mut() {
+                if *target == canonical {
+                    *target = promoted;
+                }
+            }
+            let _ = handles.close(handle);
+            return Ok(());
         }
         if self.handles.remove(&handle).is_none() {
             return Err(RegError::InvalidHandle);

@@ -257,12 +257,19 @@ fn parse_spec(fmt: &[u8], index: &mut usize) -> Option<Spec> {
     })
 }
 
+/// Cap for guest-supplied field width/precision: `"%2147483647d"`
+/// otherwise makes the formatter allocate gigabytes of padding.
+const MAX_FIELD_COUNT: usize = 1 << 20;
+
 fn parse_count(digits: &[u8]) -> usize {
-    digits.iter().fold(0usize, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(usize::from(digit - b'0'))
-    })
+    digits
+        .iter()
+        .fold(0usize, |value, digit| {
+            value
+                .saturating_mul(10)
+                .saturating_add(usize::from(digit - b'0'))
+        })
+        .min(MAX_FIELD_COUNT)
 }
 
 fn parse_length(fmt: &[u8], index: &mut usize) -> Length {

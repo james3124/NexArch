@@ -5907,9 +5907,9 @@ mod tests {
         let mut s = session();
         let base = 0x5000_0000u64;
         let word = |value: u32| value.to_le_bytes();
-        let mut lsda = vec![0x04];
+        let mut lsda = vec![0x03];
         lsda.extend_from_slice(&word(base as u32)); // absolute LP base
-        lsda.push(0x04); // udata4 call-site encoding
+        lsda.push(0x03); // udata4 call-site encoding
         lsda.push(16);
         for value in [0u32, 0x40, 0x80, 1] {
             lsda.extend_from_slice(&word(value));
@@ -6027,7 +6027,7 @@ mod tests {
     fn synthetic_func1_lsda(func1_off: u32, call_off: u32, pad_off: u32) -> Vec<u8> {
         // legacy no-ttype LSDA: LP udata4 base... use omitted LP + simple.
         // 0xff LP-omit; call-site enc udata4; one callsite; action=0 (cleanup).
-        let mut b = vec![0xff, 0x04, 16];
+        let mut b = vec![0xff, 0x03, 16];
         // callsite start=func1_off+call_off? match_pc offset from lp_base(module base).
         // module base + func1_off + call_off.
         for v in [func1_off + call_off, 1, pad_off, 0] {

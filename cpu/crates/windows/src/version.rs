@@ -137,7 +137,7 @@ pub struct BlockInfo {
 }
 
 fn align4_u64(value: u64) -> u64 {
-    (value + 3) & !3
+    value.saturating_add(3) & !3
 }
 
 /// Parse one block at `address`, bounded by `limit` (exclusive end address).
@@ -146,12 +146,13 @@ pub fn parse_block(mem: &dyn GuestMemory, address: u64, limit: u64) -> Option<Bl
         let length = u64::from(mem.read_u16(address).ok()?);
         let value_length = mem.read_u16(address + 2).ok()?;
         let value_type = mem.read_u16(address + 4).ok()?;
-        if length < 6 || address + length > limit {
+        let block_end = address.checked_add(length)?;
+        if length < 6 || block_end > limit {
             return None;
         }
         let mut key_units = Vec::new();
         let mut cursor = address + 6;
-        while cursor + 2 <= address + length && key_units.len() < 128 {
+        while cursor + 2 <= block_end && key_units.len() < 128 {
             let unit = mem.read_u16(cursor).ok()?;
             cursor += 2;
             if unit == 0 {
@@ -165,7 +166,7 @@ pub fn parse_block(mem: &dyn GuestMemory, address: u64, limit: u64) -> Option<Bl
         } else {
             u64::from(value_length)
         };
-        if value_address.saturating_add(value_bytes) > address + length {
+        if value_address.saturating_add(value_bytes) > block_end {
             return None;
         }
         Some(BlockInfo {
@@ -185,7 +186,7 @@ pub fn parse_block(mem: &dyn GuestMemory, address: u64, limit: u64) -> Option<Bl
 impl BlockInfo {
     /// Guest address just past this block (start of the next sibling).
     fn end(&self) -> u64 {
-        self.address + self.length
+        self.address.saturating_add(self.length)
     }
 
     /// Guest address of the first child block (after value padding).

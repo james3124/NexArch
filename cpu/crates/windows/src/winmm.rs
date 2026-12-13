@@ -48,6 +48,12 @@ pub const MMSYSERR_INVALFLAG: u32 = 10;
 /// `MMSYSERR_INVALPARAM`.
 pub const MMSYSERR_INVALPARAM: u32 = 11;
 
+/// Hard cap for guest-supplied WAVEHDR buffer lengths and whole-WAV
+/// images (PlaySound/MCI): allocation-before-validation caps so a
+/// bogus guest length cannot force multi-GB host allocations.
+pub const MAX_WAVE_BUFFER_BYTES: u64 = 16 << 20;
+pub const MAX_WAV_IMAGE_BYTES: usize = 64 << 20;
+
 /// `WAVERR_BADFORMAT`.
 pub const WAVERR_BADFORMAT: u32 = 32;
 /// `WAVERR_STILLPLAYING`.
@@ -660,6 +666,9 @@ impl Winmm {
         if length != 0 && data == 0 {
             return (MMSYSERR_INVALPARAM, 0);
         }
+        if u64::from(length) > MAX_WAVE_BUFFER_BYTES {
+            return (MMSYSERR_NOMEMORY, 0);
+        }
         let mut bytes = vec![0u8; length as usize];
         if length != 0 && memory.read(data, &mut bytes).is_err() {
             return (MMSYSERR_INVALPARAM, 0);
@@ -1232,8 +1241,19 @@ fn complete_in_buffer(
     let layout = HeaderLayout::for_arch(arch);
     let (data, length) = layout.data(memory, header);
     if data != 0 && length != 0 {
-        let silence = vec![0u8; length as usize];
-        let _ = memory.write(data, &silence);
+        // Chunked silence fill: the guest length is unvalidated, so
+        // never materialize it as one host allocation.
+        const ZEROS: [u8; 64 * 1024] = [0u8; 64 * 1024];
+        let mut at = data;
+        let mut remaining = length;
+        while remaining > 0 {
+            let count = remaining.min(ZEROS.len() as u32) as usize;
+            if memory.write(at, &ZEROS[..count]).is_err() {
+                break;
+            }
+            at += count as u64;
+            remaining -= count as u32;
+        }
     }
     let _ = memory.write_u32(header + layout.bytes_recorded, length);
     layout.set_flags(memory, header, WHDR_DONE, WHDR_INQUEUE);
@@ -2324,6 +2344,9 @@ impl Win32 {
         let (format, data) = if flags & 0x0004 != 0 {
             // SND_MEMORY: `name_ptr` points at a complete WAV image.
             let size = read_wav_memory_size(&self.memory, name_ptr).unwrap_or(0);
+            if size > MAX_WAV_IMAGE_BYTES {
+                return 0;
+            }
             let mut bytes = vec![0u8; size];
             if size == 0 || self.memory.read(name_ptr, &mut bytes).is_err() {
                 return 0;
@@ -2365,6 +2388,12 @@ impl Win32 {
         let params = crate::files::OpenParams::new(path.to_owned());
         let handle = self.files.open(&params, &mut self.handles).ok()?;
         let size = self.files.size(handle).ok()? as usize;
+        // A sparse multi-GB guest file must not force a host allocation
+        // of its full logical size.
+        if size > MAX_WAV_IMAGE_BYTES {
+            let _ = self.files.close(handle, &mut self.handles);
+            return None;
+        }
         let mut bytes = vec![0u8; size];
         let read = self.files.read(handle, &mut bytes).unwrap_or(0);
         let _ = self.files.close(handle, &mut self.handles);

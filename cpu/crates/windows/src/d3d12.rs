@@ -548,8 +548,21 @@ fn com_release(win32: &mut Win32, args: &[u64]) -> u64 {
         None => 0,
     };
     if remove {
-        win32.d3d12.objects.remove(&this);
+        // Free guest payload + object shell and drop IA state
+        // (HIGH-4): map removal alone leaked all three.
+        let data = win32
+            .d3d12
+            .objects
+            .remove(&this)
+            .map_or(0, |object| object.data);
         win32.d3d12.command_lists.remove(&this);
+        win32.d3d12.list_ia.remove(&this);
+        if data != 0 {
+            let _ = win32.memory.free(data);
+        }
+        if this != 0 {
+            let _ = win32.memory.free(this);
+        }
     }
     u64::from(refs)
 }

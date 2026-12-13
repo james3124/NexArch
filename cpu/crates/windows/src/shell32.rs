@@ -39,6 +39,11 @@ const FO_COPY: u32 = 0x0002;
 const FO_DELETE: u32 = 0x0003;
 const FO_RENAME: u32 = 0x0004;
 
+/// `FILEOP_FLAGS` bits honored here (previously read and discarded).
+const FOF_FILESONLY: u16 = 0x0080;
+const FOF_NOCONFIRMATION: u16 = 0x0010;
+const FOF_NORECURSION: u16 = 0x1000;
+
 impl Win32 {
     fn shell_is_x64(&self) -> bool {
         self.arch() == GuestArch::X64
@@ -132,12 +137,15 @@ impl Win32 {
         let large = arg(args, 2);
         let small = arg(args, 3);
         let count = arg(args, 4).min(64);
+        // HICON array stride is the pointer size (was hardcoded 8:
+        // on x86 that wrote past the guest's 4-byte-per-icon array).
+        let stride = if self.shell_is_x64() { 8 } else { 4 };
         for i in 0..count {
             if large != 0 {
-                self.shell_write_ptr(large + i * 8, 0);
+                self.shell_write_ptr(large + i * stride, 0);
             }
             if small != 0 {
-                self.shell_write_ptr(small + i * 8, 0);
+                self.shell_write_ptr(small + i * stride, 0);
             }
         }
         0
@@ -201,11 +209,13 @@ impl Win32 {
         let pfrom_at = if x64 { 16 } else { 8 };
         let pto_at = if x64 { 24 } else { 12 };
         let flags_at = if x64 { 32 } else { 16 };
-        let aborted_at = if x64 { 36 } else { 18 };
+        // x86 BOOL fAnyOperationsAborted sits at 20 (2 pad bytes after
+        // the WORD fFlags at 16); 18 overlapped fFlags.
+        let aborted_at = if x64 { 36 } else { 20 };
         let wfunc = self.memory.read_u32(op + wfunc_at).unwrap_or(0);
         let pfrom = self.shell_read_ptr(op + pfrom_at);
         let pto = self.shell_read_ptr(op + pto_at);
-        let _flags = self.memory.read_u16(op + flags_at).unwrap_or(0);
+        let flags = self.memory.read_u16(op + flags_at).unwrap_or(0);
         if self.memory.write_u32(op + aborted_at, 0).is_err() {
             return DE_SOURCE;
         }
@@ -221,7 +231,7 @@ impl Win32 {
             } else {
                 targets.first().cloned().unwrap_or_default()
             };
-            if let Err(code) = self.shell_file_operation_one(wfunc, source, &target) {
+            if let Err(code) = self.shell_file_operation_one(wfunc, source, &target, flags) {
                 result = code;
                 let _ = self.memory.write_u32(op + aborted_at, 1);
                 break;
@@ -243,6 +253,7 @@ impl Win32 {
         wfunc: u32,
         source: &str,
         target: &str,
+        flags: u16,
     ) -> Result<(), u64> {
         let from = crate::path::resolve_absolute(source, self.current_directory());
         let to = crate::path::resolve_absolute(target, self.current_directory());
@@ -253,9 +264,18 @@ impl Win32 {
             .map_err(|_| DE_SOURCE)?;
         let host_from = resolved_from.host_path.clone();
         let metadata = std::fs::metadata(&host_from).map_err(|_| DE_SOURCE)?;
+        // FILEOP_FLAGS honored (HIGH-5): recursion/file-only and
+        // read-only confirmation semantics instead of discarding flags.
+        if metadata.is_dir() && flags & (FOF_FILESONLY | FOF_NORECURSION) != 0 {
+            return Err(DE_DEST);
+        }
+        let read_only = metadata.permissions().readonly();
         match wfunc {
             FO_DELETE => {
                 if !resolved_from.writable {
+                    return Err(DE_ACCESS);
+                }
+                if read_only && flags & FOF_NOCONFIRMATION == 0 {
                     return Err(DE_ACCESS);
                 }
                 if metadata.is_dir() {
@@ -289,6 +309,13 @@ impl Win32 {
                     return Err(DE_ACCESS);
                 }
                 let host_to = resolved_to.host_path.clone();
+                if flags & FOF_NOCONFIRMATION == 0 {
+                    if let Ok(dest_meta) = std::fs::metadata(&host_to) {
+                        if dest_meta.permissions().readonly() {
+                            return Err(DE_ACCESS);
+                        }
+                    }
+                }
                 if metadata.is_dir() {
                     copy_directory(&host_from, &host_to).map_err(|_| DE_COPY)?;
                     if wfunc != FO_COPY {
@@ -452,15 +479,90 @@ impl Win32 {
     }
 }
 
+/// Canonical form of `path` resolving the longest existing prefix
+/// (for destinations that do not exist yet).
+fn canonical_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let mut existing = path;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(existing) {
+            let mut out = canon;
+            for part in tail.iter().rev() {
+                if part == ".." {
+                    out.pop();
+                } else if part != "." {
+                    out.push(part);
+                }
+            }
+            return out;
+        }
+        match existing.file_name() {
+            Some(name) => {
+                tail.push(name.to_os_string());
+                match existing.parent() {
+                    Some(parent) => existing = parent,
+                    None => return path.to_path_buf(),
+                }
+            }
+            None => return path.to_path_buf(),
+        }
+    }
+}
+
 fn copy_directory(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    // Self-copy guard (HIGH-5): copying a directory into its own
+    // subtree recursed forever (each level created the next `copy`
+    // dir, which the live read_dir then visited).
+    let from_canon = std::fs::canonicalize(from)?;
+    let to_canon = canonical_prefix(to);
+    if to_canon == from_canon || to_canon.starts_with(&from_canon) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cannot copy a directory into itself",
+        ));
+    }
+    // Iterative two-phase copy: first collect the whole tree,
+    // rejecting any symlink nested inside it (the policy resolve()
+    // only checks the top source path, so a nested link could smuggle
+    // host files outside the sandbox into the guest-readable copy),
+    // then perform the copies.
+    let mut plan: Vec<(std::path::PathBuf, std::path::PathBuf, bool)> = Vec::new();
+    let mut stack: Vec<(std::path::PathBuf, std::path::PathBuf)> =
+        vec![(from.to_path_buf(), to.to_path_buf())];
+    while let Some((src_dir, dst_dir)) = stack.pop() {
+        for entry in std::fs::read_dir(&src_dir)? {
+            let entry = entry?;
+            let meta = std::fs::symlink_metadata(entry.path())?;
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "symlinks are not copied into the sandbox",
+                ));
+            }
+            let target = dst_dir.join(entry.file_name());
+            if meta.is_dir() {
+                stack.push((entry.path(), target.clone()));
+                plan.push((entry.path(), target, true));
+            } else {
+                plan.push((entry.path(), target, false));
+            }
+            if plan.len() > 100_000 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "directory tree too large to copy",
+                ));
+            }
+        }
+    }
     std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_directory(&entry.path(), &target)?;
+    for (src, dst, is_dir) in plan {
+        if is_dir {
+            std::fs::create_dir_all(&dst)?;
         } else {
-            std::fs::copy(entry.path(), &target)?;
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&src, &dst)?;
         }
     }
     Ok(())

@@ -535,6 +535,10 @@ struct OpenFile {
 pub struct FileManager {
     policy: SandboxPolicy,
     open: BTreeMap<u64, OpenFile>,
+    /// Duplicated-handle aliases: alias handle → canonical handle.
+    /// Registered by `DuplicateHandle` so alias handles work for all
+    /// file operations (previously aliases failed INVALID_HANDLE).
+    aliases: BTreeMap<u64, u64>,
     /// Tracked attribute bits (read-only/hidden/system) with no reliable
     /// host analogue on every filesystem.
     extra_attrs: BTreeMap<PathBuf, u32>,
@@ -562,6 +566,7 @@ impl FileManager {
         Self {
             policy: SandboxPolicy::default(),
             open: BTreeMap::new(),
+            aliases: BTreeMap::new(),
             extra_attrs: BTreeMap::new(),
         }
     }
@@ -596,10 +601,31 @@ impl FileManager {
         self.policy.add_root(root);
     }
 
+    /// Resolve a (possibly duplicated) handle to its canonical key.
+    fn resolve(&self, handle: u64) -> u64 {
+        let mut current = handle;
+        for _ in 0..32 {
+            match self.aliases.get(&current) {
+                Some(&next) if next != current => current = next,
+                _ => break,
+            }
+        }
+        current
+    }
+
+    /// Register `alias` (from `DuplicateHandle`) as sharing the open
+    /// file behind `canonical`.
+    pub fn register_alias(&mut self, alias: u64, canonical: u64) {
+        let canonical = self.resolve(canonical);
+        if alias != canonical && self.open.contains_key(&canonical) {
+            self.aliases.insert(alias, canonical);
+        }
+    }
+
     /// Whether `handle` is an open file held by this manager.
     #[must_use]
     pub fn is_open(&self, handle: u64) -> bool {
-        self.open.contains_key(&handle)
+        self.open.contains_key(&self.resolve(handle))
     }
 
     /// Number of open files.
@@ -611,13 +637,15 @@ impl FileManager {
     /// Canonical Windows path behind a handle, if open.
     #[must_use]
     pub fn path_of(&self, handle: u64) -> Option<&str> {
-        self.open.get(&handle).map(|f| f.windows_path.as_str())
+        self.open
+            .get(&self.resolve(handle))
+            .map(|f| f.windows_path.as_str())
     }
 
     /// Cursor position of a handle, if open.
     #[must_use]
     pub fn position(&self, handle: u64) -> Option<u64> {
-        self.open.get(&handle).map(|f| f.position)
+        self.open.get(&self.resolve(handle)).map(|f| f.position)
     }
 
     fn check_sharing(&self, host: &Path, params: &OpenParams) -> Result<(), FileError> {
@@ -785,12 +813,16 @@ impl FileManager {
     }
 
     fn get_mut(&mut self, handle: u64) -> Result<&mut OpenFile, FileError> {
-        self.open.get_mut(&handle).ok_or(FileError::InvalidHandle)
+        let canonical = self.resolve(handle);
+        self.open
+            .get_mut(&canonical)
+            .ok_or(FileError::InvalidHandle)
     }
 
     /// Read up to `buf.len()` bytes at the handle cursor.  Zero at EOF.
     pub fn read(&mut self, handle: u64, buf: &mut [u8]) -> Result<usize, FileError> {
-        let Some(open) = self.open.get_mut(&handle) else {
+        let canonical = self.resolve(handle);
+        let Some(open) = self.open.get_mut(&canonical) else {
             return Err(FileError::InvalidHandle);
         };
         if !open.can_read || open.is_directory {
@@ -812,7 +844,8 @@ impl FileManager {
     /// Quota violations fail atomically: no bytes are written.
     pub fn write(&mut self, handle: u64, buf: &[u8]) -> Result<usize, FileError> {
         let (position, host) = {
-            let Some(open) = self.open.get_mut(&handle) else {
+            let canonical = self.resolve(handle);
+            let Some(open) = self.open.get_mut(&canonical) else {
                 return Err(FileError::InvalidHandle);
             };
             if !open.can_write && !open.can_append {
@@ -906,7 +939,11 @@ impl FileManager {
     /// Truncate or extend the file at the cursor (`SetEndOfFile`).
     pub fn set_end_of_file(&mut self, handle: u64) -> Result<(), FileError> {
         if let Some(max) = self.policy.max_file_bytes {
-            if self.open.get(&handle).is_some_and(|f| f.position > max) {
+            if self
+                .open
+                .get(&self.resolve(handle))
+                .is_some_and(|f| f.position > max)
+            {
                 return Err(FileError::DiskFull);
             }
         }
@@ -963,6 +1000,36 @@ impl FileManager {
     /// Close a handle, removing it from `handles` as well.  A
     /// `FILE_FLAG_DELETE_ON_CLOSE` file is unlinked (best effort).
     pub fn close(&mut self, handle: u64, handles: &mut HandleTable) -> Result<(), FileError> {
+        let canonical = self.resolve(handle);
+        if handle != canonical {
+            // Alias close: only this handle goes away; the shared
+            // open file (and its host File) stays alive.
+            self.aliases.remove(&handle);
+            let _ = handles.close(handle);
+            return Ok(());
+        }
+        // Canonical close with live aliases: promote the lowest
+        // alias to canonical (mirrors HandleTable) so the object
+        // survives until its last handle closes.
+        let promoted = self
+            .aliases
+            .iter()
+            .filter(|(_, target)| **target == canonical)
+            .map(|(alias, _)| *alias)
+            .min();
+        if let Some(promoted) = promoted {
+            if let Some(open) = self.open.remove(&canonical) {
+                self.open.insert(promoted, open);
+            }
+            self.aliases.remove(&promoted);
+            for target in self.aliases.values_mut() {
+                if *target == canonical {
+                    *target = promoted;
+                }
+            }
+            let _ = handles.close(handle);
+            return Ok(());
+        }
         let Some(open) = self.open.remove(&handle) else {
             return Err(FileError::InvalidHandle);
         };
@@ -1029,7 +1096,7 @@ impl FileManager {
 
     /// `(windows_path, StatInfo)` for an open handle, for `_fstat64`.
     pub fn handle_info(&self, handle: u64) -> Option<(String, StatInfo)> {
-        let open = self.open.get(&handle)?;
+        let open = self.open.get(&self.resolve(handle))?;
         let meta = fs::metadata(&open.host_path).ok();
         let info = StatInfo {
             is_dir: open.is_directory || meta.as_ref().is_some_and(|m| m.is_dir()),

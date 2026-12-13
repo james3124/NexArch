@@ -254,13 +254,29 @@ fn create_dc_w(win32: &mut Win32, _args: &[u64]) -> u64 {
     })
 }
 
+/// Validated 32-bpp bitmap byte size (HIGH-1): guest dimensions are
+/// i32s; a negative height (top-down DIB) must not become a huge
+/// unsigned, and total size is capped well below host-abort territory.
+fn bitmap_size(width: i32, height: i32) -> Option<(u32, u32, u64)> {
+    if width <= 0 || width > 32_768 || height == 0 || height.unsigned_abs() > 32_768 {
+        return None;
+    }
+    let height = height.unsigned_abs();
+    let size = u64::from(width as u32)
+        .checked_mul(u64::from(height))?
+        .checked_mul(4)?;
+    if size > (256 << 20) {
+        return None;
+    }
+    Some((width as u32, height, size.max(4)))
+}
+
 fn create_compatible_bitmap(win32: &mut Win32, args: &[u64]) -> u64 {
-    let width = args.get(1).copied().unwrap_or(0) as u32;
-    let height = args.get(2).copied().unwrap_or(0) as u32;
-    let size = u64::from(width)
-        .saturating_mul(u64::from(height))
-        .saturating_mul(4)
-        .max(4);
+    let width = args.get(1).copied().unwrap_or(0) as u32 as i32;
+    let height = args.get(2).copied().unwrap_or(0) as u32 as i32;
+    let Some((width, height, size)) = bitmap_size(width, height) else {
+        return 0;
+    };
     let bits = win32
         .memory
         .allocate(size, Protect::ReadWrite)
@@ -276,18 +292,17 @@ fn create_dib_section(win32: &mut Win32, args: &[u64]) -> u64 {
     // BITMAPINFO at args[1]: biWidth at +4, biHeight at +8 (i32).
     let info = args.get(1).copied().unwrap_or(0);
     let bits_out = args.get(3).copied().unwrap_or(0);
-    let (width, height) = if info != 0 {
+    let (raw_width, raw_height) = if info != 0 {
         (
-            win32.memory.read_u32(info + 4).unwrap_or(0),
-            win32.memory.read_u32(info + 8).unwrap_or(0),
+            win32.memory.read_u32(info + 4).unwrap_or(0) as i32,
+            win32.memory.read_u32(info + 8).unwrap_or(0) as i32,
         )
     } else {
         (1, 1)
     };
-    let size = u64::from(width)
-        .saturating_mul(u64::from(height))
-        .saturating_mul(4)
-        .max(4);
+    let Some((width, height, size)) = bitmap_size(raw_width, raw_height) else {
+        return 0;
+    };
     let bits = win32.memory.allocate(size, Protect::ReadWrite).unwrap_or(0);
     if bits_out != 0 {
         if win32.arch() == GuestArch::X64 {
@@ -364,19 +379,18 @@ fn create_dib_bitmap(win32: &mut Win32, args: &[u64]) -> u64 {
     let bits = args.get(3).copied().unwrap_or(0);
     let info = args.get(4).copied().unwrap_or(0);
     let width = if header != 0 {
-        win32.memory.read_u32(header + 4).unwrap_or(0)
+        win32.memory.read_u32(header + 4).unwrap_or(0) as i32
     } else {
         0
     };
     let height = if header != 0 {
-        win32.memory.read_u32(header + 8).unwrap_or(0)
+        win32.memory.read_u32(header + 8).unwrap_or(0) as i32
     } else {
         0
     };
-    let size = u64::from(width)
-        .saturating_mul(u64::from(height))
-        .saturating_mul(4)
-        .max(4);
+    let Some((width, height, size)) = bitmap_size(width, height) else {
+        return 0;
+    };
     let data = win32.memory.allocate(size, Protect::ReadWrite).unwrap_or(0);
     let bitmap = win32.gdi.insert(GdiObject::Bitmap {
         width,
@@ -390,12 +404,11 @@ fn create_dib_bitmap(win32: &mut Win32, args: &[u64]) -> u64 {
 }
 
 fn create_bitmap(win32: &mut Win32, args: &[u64]) -> u64 {
-    let width = args.get(1).copied().unwrap_or(0) as u32;
-    let height = args.get(2).copied().unwrap_or(0) as u32;
-    let size = u64::from(width)
-        .saturating_mul(u64::from(height))
-        .saturating_mul(4)
-        .max(4);
+    let width = args.get(1).copied().unwrap_or(0) as u32 as i32;
+    let height = args.get(2).copied().unwrap_or(0) as u32 as i32;
+    let Some((width, height, size)) = bitmap_size(width, height) else {
+        return 0;
+    };
     let bits = win32.memory.allocate(size, Protect::ReadWrite).unwrap_or(0);
     win32.gdi.insert(GdiObject::Bitmap {
         width,
@@ -536,7 +549,16 @@ fn select_object(win32: &mut Win32, args: &[u64]) -> u64 {
 
 fn delete_object(win32: &mut Win32, args: &[u64]) -> u64 {
     let handle = args.first().copied().unwrap_or(0);
-    u64::from(win32.gdi.objects.remove(&handle).is_some())
+    let removed = win32.gdi.objects.remove(&handle);
+    // Free the bitmap pixel allocation (HIGH-4): map removal alone
+    // leaked the guest buffer per create/delete cycle.
+    if let Some(GdiObject::Bitmap { bits, .. }) = removed {
+        if bits != 0 {
+            let _ = win32.memory.free(bits);
+        }
+        return 1;
+    }
+    u64::from(removed.is_some())
 }
 
 fn delete_dc(win32: &mut Win32, args: &[u64]) -> u64 {

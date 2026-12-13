@@ -2000,6 +2000,15 @@ pub struct Win32 {
     /// Guest critical-section objects keyed by guest struct address:
     /// `(owning thread id, recursion count, spin count)`.
     pub(crate) critical_sections: BTreeMap<u64, (u32, u32, u32)>,
+    /// Threads parked acquiring a critical section, per CS address:
+    /// `(tid, wake event handle)`. Ownership transfers to the front
+    /// waiter on unlock (contended Enter no longer lies about
+    /// acquisition — see `enter_critical_section`).
+    cs_waiters: BTreeMap<u64, VecDeque<(u32, u64)>>,
+    /// Threads parked acquiring an SRWLOCK, per lock address:
+    /// `(tid, wake event handle, shared)`. Each waiter parks on its
+    /// own synthetic event (a shared event would wake non-owners).
+    srw_waiters: BTreeMap<u64, VecDeque<(u32, u64, bool)>>,
     /// Host-backed Winsock socket state (see [`crate::net`]).
     net: crate::net::Winsock,
     /// Open CryptoAPI provider handles: id -> algorithm id (0 = generic).
@@ -2208,6 +2217,8 @@ impl Win32 {
             dll_search: crate::library::DllSearchState::new(),
             gl567: None,
             critical_sections: BTreeMap::new(),
+            cs_waiters: BTreeMap::new(),
+            srw_waiters: BTreeMap::new(),
             net: crate::net::Winsock::new(),
             crypto_providers: BTreeMap::new(),
             crypto_hashes: BTreeMap::new(),
@@ -2755,7 +2766,7 @@ impl Win32 {
             ApiFn::HeapFree => self.heap_free(args),
             ApiFn::HeapReAlloc => self.heap_realloc(args),
             ApiFn::HeapSize => self.heap_size(args),
-            ApiFn::HeapDestroy => u64::from(self.heap.destroy(arg(args, 0))),
+            ApiFn::HeapDestroy => self.heap_destroy(arg(args, 0)),
             ApiFn::GetProcessHeap => self.heap.default_handle(),
             ApiFn::GetModuleHandleA => self.get_module_handle(args),
             ApiFn::GetProcAddress => self.get_proc_address(args),
@@ -3298,6 +3309,22 @@ impl Win32 {
         }
     }
 
+    fn heap_destroy(&mut self, handle: u64) -> u64 {
+        // Free the guest arena reservation too (HIGH-3): the old code
+        // dropped only the manager entry, leaking the committed
+        // reservation per create/destroy cycle and leaving destroyed
+        // heap memory readable/writable in guest space.
+        let base = self.heap.info(handle).map(|info| info.base);
+        let destroyed = self.heap.destroy(handle);
+        if destroyed {
+            if let Some(base) = base {
+                let _ = self.memory.free(base);
+            }
+            self.last_error = 0;
+        }
+        u64::from(destroyed)
+    }
+
     fn heap_alloc(&mut self, args: &[u64]) -> u64 {
         let handle = arg(args, 0);
         let size = arg(args, 2);
@@ -3600,7 +3627,85 @@ impl Win32 {
         0
     }
 
+    /// Park the current thread on a fresh synthetic event until the
+    /// lock owner transfers ownership (see `grant_srw_waiters` /
+    /// `leave_critical_section`). Returns the wake event handle.
+    fn park_on_lock_event(&mut self) -> u64 {
+        let event = self.handles.insert(KernelObject::Event {
+            signaled: false,
+            manual: true,
+        });
+        let tid = self.threads.current_id();
+        self.emit_wait_request(
+            tid,
+            vec![event],
+            false,
+            crate::error_codes::INFINITE,
+        );
+        event
+    }
+
+    fn signal_lock_event(&mut self, event: u64) {
+        if let Some(KernelObject::Event { signaled, .. }) = self.handles.get_mut(event) {
+            *signaled = true;
+        }
+        self.push_scheduling(SchedulingRequest::Notify { handle: event });
+    }
+
+    fn lock_waiter_alive(&self, tid: u32) -> bool {
+        self.threads.get(tid).is_some()
+    }
+
+    /// Grant parked SRW waiters in FIFO order while the lock state
+    /// allows: shared waiters batch together, an exclusive waiter
+    /// needs a fully released lock. Ownership is recorded in the
+    /// guest lock word BEFORE the wake event fires, so the woken
+    /// guest thread resumes genuinely holding the lock.
+    fn grant_srw_waiters(&mut self, lock: u64) {
+        loop {
+            let Some(&(tid, event, shared)) = self
+                .srw_waiters
+                .get(&lock)
+                .and_then(|queue| queue.front())
+            else {
+                break;
+            };
+            if !self.lock_waiter_alive(tid) {
+                self.srw_waiters.get_mut(&lock).map(|q| {
+                    q.pop_front();
+                });
+                continue;
+            }
+            let value = self.slist_read(lock);
+            if shared {
+                if value & 1 != 0 {
+                    break;
+                }
+                self.srw_waiters.get_mut(&lock).map(|q| {
+                    q.pop_front();
+                });
+                self.slist_write(lock, value.wrapping_add(2));
+                self.signal_lock_event(event);
+            } else {
+                if value != 0 {
+                    break;
+                }
+                self.srw_waiters.get_mut(&lock).map(|q| {
+                    q.pop_front();
+                });
+                self.slist_write(lock, value | 1);
+                self.signal_lock_event(event);
+                break;
+            }
+        }
+    }
+
     /// SRWLOCK model: bit 0 = exclusive held, bits 1.. = shared holders.
+    /// Contended blocking acquires park on a synthetic event with
+    /// ownership transfer on unlock — previously contention was
+    /// reported as success (shared incremented even under an
+    /// exclusive holder; exclusive returned 1 unacquired), letting
+    /// two guest threads believe they held the same lock.
     fn srw_lock(&mut self, args: &[u64], shared: bool, try_only: bool) -> u64 {
         let lock = arg(args, 0);
         if lock == 0 {
@@ -3609,17 +3714,24 @@ impl Win32 {
         }
         let value = self.slist_read(lock);
         if shared {
-            self.slist_write(lock, value.wrapping_add(2));
-            1
-        } else if value & 1 == 0 {
+            if value & 1 == 0 {
+                self.slist_write(lock, value.wrapping_add(2));
+                return 1;
+            }
+        } else if value == 0 {
             self.slist_write(lock, value | 1);
-            1
-        } else if try_only {
-            0
-        } else {
-            // Held exclusively by another guest thread; cannot block here.
-            1
+            return 1;
         }
+        if try_only {
+            return 0;
+        }
+        let tid = self.threads.current_id();
+        let event = self.park_on_lock_event();
+        self.srw_waiters
+            .entry(lock)
+            .or_default()
+            .push_back((tid, event, shared));
+        1
     }
 
     fn srw_unlock(&mut self, args: &[u64], shared: bool) -> u64 {
@@ -3630,9 +3742,14 @@ impl Win32 {
         }
         let value = self.slist_read(lock);
         if shared {
-            self.slist_write(lock, value.saturating_sub(2));
+            let next = value.saturating_sub(2);
+            self.slist_write(lock, next);
+            if next == 0 {
+                self.grant_srw_waiters(lock);
+            }
         } else {
             self.slist_write(lock, value & !1);
+            self.grant_srw_waiters(lock);
         }
         0
     }
@@ -3769,6 +3886,13 @@ impl Win32 {
                 socket.inbound.extend(bytes.iter().copied());
             }
             self.refresh_socket_events(dest);
+            return Ok(bytes.len());
+        }
+        // Loopback-only host policy (net-review): TCP connect already
+        // refuses non-loopback host targets; UDP must match — external
+        // datagrams are accepted and discarded (offline transport)
+        // instead of reaching LAN/internet hosts from the guest.
+        if !target.ip().is_loopback() && !target.ip().is_unspecified() {
             return Ok(bytes.len());
         }
         // Ensure this datagram socket owns a host socket, then send for real.
@@ -4463,15 +4587,25 @@ impl Win32 {
         let datagram = self.net.get(id).is_some_and(crate::net::Socket::is_datagram);
         let mut host = None;
         let mut effective = addr;
+        // Host sockets are loopback-bound only (net-review): a guest
+        // bind to 0.0.0.0/LAN must not expose servers on the LAN or
+        // squat host ports. The guest-visible local address stays as
+        // requested for the in-memory model; only loopback/unspecified
+        // binds report the host-assigned loopback address.
+        let host_addr = loopback_host_addr(addr);
         if datagram {
-            if let Ok(udp) = std::net::UdpSocket::bind(addr) {
+            if let Ok(udp) = std::net::UdpSocket::bind(host_addr) {
                 let _ = udp.set_nonblocking(true);
-                effective = udp.local_addr().unwrap_or(addr);
+                if addr.ip().is_loopback() || addr.ip().is_unspecified() {
+                    effective = udp.local_addr().unwrap_or(addr);
+                }
                 host = Some(HostSocket::Udp(udp));
             }
-        } else if let Ok(listener) = std::net::TcpListener::bind(addr) {
+        } else if let Ok(listener) = std::net::TcpListener::bind(host_addr) {
             let _ = listener.set_nonblocking(true);
-            effective = listener.local_addr().unwrap_or(addr);
+            if addr.ip().is_loopback() || addr.ip().is_unspecified() {
+                effective = listener.local_addr().unwrap_or(addr);
+            }
             host = Some(HostSocket::Listener(listener));
         }
         if let Some(socket) = self.net.get_mut(id) {
@@ -4492,7 +4626,9 @@ impl Win32 {
         let has_host = self.net.get(id).is_some_and(|s| s.host.is_some());
         if !has_host {
             let bind_addr = local.unwrap_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)));
-            if let Ok(listener) = std::net::TcpListener::bind(bind_addr) {
+            // Loopback-bound host listener (net-review), as in bind.
+            let host_addr = loopback_host_addr(bind_addr);
+            if let Ok(listener) = std::net::TcpListener::bind(host_addr) {
                 let _ = listener.set_nonblocking(true);
                 let effective = listener.local_addr().unwrap_or(bind_addr);
                 if let Some(socket) = self.net.get_mut(id) {
@@ -4564,13 +4700,30 @@ impl Win32 {
             return 0;
         };
         if self.net.get(id).is_some_and(crate::net::Socket::is_datagram) {
+            // Loopback-only host policy (net-review): external UDP
+            // connects keep the offline transport (sends discarded by
+            // socket_send_datagram) instead of opening host sockets
+            // to LAN/internet peers.
+            if !target.ip().is_loopback() && !target.ip().is_unspecified() {
+                if let Some(socket) = self.net.get_mut(id) {
+                    socket.connected = true;
+                    socket.null_transport = true;
+                    socket.peer_addr = Some(target);
+                    if socket.local.is_none() {
+                        socket.local = Some(std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
+                    }
+                }
+                self.note_connect_event(id);
+                self.last_error = 0;
+                return 0;
+            }
             if self.net.get(id).is_some_and(|s| s.host.is_none()) {
                 let bind = self
                     .net
                     .get(id)
                     .and_then(|s| s.local)
                     .unwrap_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)));
-                match std::net::UdpSocket::bind(bind) {
+                match std::net::UdpSocket::bind(loopback_host_addr(bind)) {
                     Ok(udp) => {
                         let _ = udp.set_nonblocking(true);
                         if let Some(socket) = self.net.get_mut(id) {
@@ -7007,6 +7160,12 @@ impl Win32 {
             // Pipes and toolhelp snapshots keep side state next to the
             // handle table entry.
             self.k32.release_handle(handle);
+            // Closed tokens must stop working (token use-after-close):
+            // drop token state and any active impersonation of it.
+            self.tokens.remove(&handle);
+            if self.impersonated_token == handle {
+                self.impersonated_token = 0;
+            }
             if self.current_process_handle == Some(handle) {
                 self.current_process_handle = None;
             }
@@ -8790,7 +8949,9 @@ impl Win32 {
         if startup_ptr != 0 {
             let (flags_off, handles_off) = match self.arch {
                 GuestArch::X64 => (60u64, 80u64),
-                GuestArch::X86 => (48, 60),
+                // x86 STARTUPINFO: dwFlags@44 (48 is wShowWindow),
+                // hStdInput@56 (60 is hStdOutput).
+                GuestArch::X86 => (44, 56),
             };
             let flags = self
                 .memory
@@ -9523,6 +9684,15 @@ impl Win32 {
         let Some(new_handle) = self.handles.duplicate(src) else {
             return self.fail(ERROR_INVALID_HANDLE);
         };
+        // Files/registry keep their own handle-keyed maps: register
+        // the alias there too so ReadFile/Reg* work on the duplicate
+        // (previously only the canonical handle was usable).
+        let canonical = self.handles.canonical(src);
+        self.files.register_alias(new_handle, canonical);
+        self.registry.register_alias(new_handle, canonical);
+        if let Some(state) = self.tokens.get(&canonical).cloned() {
+            self.tokens.insert(new_handle, state);
+        }
         if self.write_pointer(out_ptr, new_handle).is_err() {
             let _ = self.handles.close(new_handle);
             return self.fail(ERROR_INVALID_PARAMETER);
@@ -11271,23 +11441,66 @@ impl Win32 {
         };
         if acquired {
             self.write_critical_section(addr, owner, count, spin);
+            return true;
         }
-        acquired || !try_only
+        if try_only {
+            return false;
+        }
+        // Contended (sync-review): park on a synthetic event; the
+        // owner's Leave transfers ownership to this thread before
+        // signaling. Previously this returned true without acquiring,
+        // letting two threads believe they held the section.
+        let event = self.park_on_lock_event();
+        self.cs_waiters.entry(addr).or_default().push_back((tid, event));
+        true
     }
 
     fn leave_critical_section(&mut self, addr: u64) {
         let tid = self.threads.current_id();
+        let mut released = false;
         let (owner, count, spin) = {
             let entry = self.critical_sections.entry(addr).or_insert((0, 0, 0));
             if entry.0 == tid {
                 entry.1 = entry.1.saturating_sub(1);
                 if entry.1 == 0 {
                     entry.0 = 0;
+                    released = true;
                 }
             }
             *entry
         };
         self.write_critical_section(addr, owner, count, spin);
+        if released {
+            self.transfer_critical_section(addr, spin);
+        }
+    }
+
+    /// Hand a just-released critical section to its front parked
+    /// waiter (skipping dead threads): ownership is recorded and
+    /// written to the guest struct before the wake event fires.
+    fn transfer_critical_section(&mut self, addr: u64, spin: u32) {
+        loop {
+            let Some(&(tid, event)) = self
+                .cs_waiters
+                .get(&addr)
+                .and_then(|queue| queue.front())
+            else {
+                return;
+            };
+            self.cs_waiters.get_mut(&addr).map(|q| {
+                q.pop_front();
+            });
+            if !self.lock_waiter_alive(tid) {
+                continue;
+            }
+            if let Some(entry) = self.critical_sections.get_mut(&addr) {
+                entry.0 = tid;
+                entry.1 = 1;
+            }
+            self.write_critical_section(addr, tid, 1, spin);
+            self.signal_lock_event(event);
+            return;
+        }
     }
 
     fn set_critical_spin(&mut self, addr: u64, spin: u32) -> u64 {
@@ -13591,6 +13804,31 @@ fn setup_area(memory: &mut WindowsMemory, base: u64, size: u64) -> u64 {
 
 fn arg(args: &[u64], index: usize) -> u64 {
     args.get(index).copied().unwrap_or(0)
+}
+
+/// Host-bind address for a guest bind request: loopback IPs keep
+/// their port on loopback; unspecified and external addresses are
+/// rewritten to loopback (same port) so host sockets are never
+/// exposed beyond the device (net-review loopback policy).
+fn loopback_host_addr(addr: std::net::SocketAddr) -> std::net::SocketAddr {
+    match addr {
+        std::net::SocketAddr::V4(v4) => {
+            let ip = if v4.ip().is_loopback() {
+                *v4.ip()
+            } else {
+                std::net::Ipv4Addr::LOCALHOST
+            };
+            std::net::SocketAddr::from((ip, v4.port()))
+        }
+        std::net::SocketAddr::V6(v6) => {
+            let ip = if v6.ip().is_loopback() {
+                *v6.ip()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST
+            };
+            std::net::SocketAddr::from((ip, v6.port()))
+        }
+    }
 }
 
 /// SHA-1 digest used by the CryptoAPI hash object.

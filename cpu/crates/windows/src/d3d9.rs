@@ -734,8 +734,20 @@ fn com_release(win32: &mut Win32, args: &[u64]) -> u64 {
         None => 0,
     };
     if remove {
-        win32.d3d9.objects.remove(&this);
+        // Free guest payload + object shell (HIGH-4): removed map
+        // entries alone leaked both allocations per create/release.
+        let data = win32
+            .d3d9
+            .objects
+            .remove(&this)
+            .map_or(0, |object| object.data);
         win32.d3d9.devices.remove(&this);
+        if data != 0 {
+            let _ = win32.memory.free(data);
+        }
+        if this != 0 {
+            let _ = win32.memory.free(this);
+        }
     }
     u64::from(refs)
 }
@@ -1188,41 +1200,51 @@ fn device_get_back_buffer(win32: &mut Win32, args: &[u64]) -> u64 {
         let _ = d3dcom::write_ptr(win32, out, 0);
         return D3DERR_INVALIDCALL;
     }
+    let (surface, hr) = backbuffer_surface(win32, this);
+    let _ = d3dcom::write_ptr(win32, out, surface);
+    hr
+}
+
+/// Shared back-buffer surface for a device (also used by
+/// `IDirect3DSwapChain9::GetBackBuffer`, which previously always
+/// returned `D3DERR_NOTFOUND`).
+fn backbuffer_surface(win32: &mut Win32, this: u64) -> (u64, u64) {
     let (width, height, existing) = match win32.d3d9.devices.get(&this) {
         Some(device) => (device.width, device.height, device.backbuffer),
-        None => {
-            let _ = d3dcom::write_ptr(win32, out, 0);
-            return D3DERR_INVALIDCALL;
-        }
+        None => return (0, D3DERR_INVALIDCALL),
     };
-    let surface = if existing != 0 && win32.d3d9.objects.contains_key(&existing) {
-        existing
-    } else {
-        let surface = create_object(win32, ObjectKind::Surface);
-        if surface == 0 {
-            let _ = d3dcom::write_ptr(win32, out, 0);
-            return d3dcom::E_OUTOFMEMORY;
-        }
-        let size = u64::from(width) * u64::from(height) * 4;
-        let data = win32
-            .memory
-            .allocate(size.max(4), Protect::ReadWrite)
-            .unwrap_or(0);
-        if let Some(object) = win32.d3d9.objects.get_mut(&surface) {
-            object.peer = this;
-            object.data = data;
-            object.size = size as u32;
-            object.width = width;
-            object.height = height;
-            object.format = D3DFMT_A8R8G8B8;
-        }
-        if let Some(device) = win32.d3d9.devices.get_mut(&this) {
-            device.backbuffer = surface;
-        }
-        surface
+    if existing != 0 && win32.d3d9.objects.contains_key(&existing) {
+        return (existing, S_OK);
+    }
+    // Checked size (guest D3DPRESENT_PARAMETERS): u32×u32×4 can
+    // overflow u64 and the allocation itself must be capped.
+    let Some(size) = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|v| v.checked_mul(4))
+        .filter(|&v| v <= (256 << 20))
+    else {
+        return (0, d3dcom::E_OUTOFMEMORY);
     };
-    let _ = d3dcom::write_ptr(win32, out, surface);
-    S_OK
+    let surface = create_object(win32, ObjectKind::Surface);
+    if surface == 0 {
+        return (0, d3dcom::E_OUTOFMEMORY);
+    }
+    let data = win32
+        .memory
+        .allocate(size.max(4), Protect::ReadWrite)
+        .unwrap_or(0);
+    if let Some(object) = win32.d3d9.objects.get_mut(&surface) {
+        object.peer = this;
+        object.data = data;
+        object.size = size as u32;
+        object.width = width;
+        object.height = height;
+        object.format = D3DFMT_A8R8G8B8;
+    }
+    if let Some(device) = win32.d3d9.devices.get_mut(&this) {
+        device.backbuffer = surface;
+    }
+    (surface, S_OK)
 }
 
 fn device_begin_scene(win32: &mut Win32, args: &[u64]) -> u64 {
@@ -1391,22 +1413,37 @@ fn device_get_viewport(win32: &mut Win32, args: &[u64]) -> u64 {
     S_OK
 }
 
+/// Read a guest `D3DCOLORVALUE` (4 floats r,g,b,a at `at`) packed in
+/// the translator's word convention. `D3DMATERIAL9` Diffuse is at
+/// +0 and Emissive at +48 — the old code read Diffuse as a packed
+/// D3DCOLOR at +0 and Emissive at +12 (Diffuse's alpha float bits),
+/// so material colours fed to the translator were garbage.
+fn read_color_value(win32: &Win32, at: u64) -> u32 {
+    let channel = |offset: u64| {
+        d3dcom::read_f32(win32, at + offset)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+    };
+    let byte = |v: f32| (v * 255.0).round() as u32;
+    let argb = (byte(channel(12)) << 24)
+        | (byte(channel(0)) << 16)
+        | (byte(channel(4)) << 8)
+        | byte(channel(8));
+    d3dcom::argb_to_rgba(argb)
+}
+
 fn device_set_material(win32: &mut Win32, args: &[u64]) -> u64 {
     let this = d3dcom::com_this(win32, args, win32.d3d9.x86_com_this);
     let material = d3dcom::com_arg(win32, args, 0);
     if material == 0 {
         return E_POINTER;
     }
-    let diffuse = win32.memory.read_u32(material).unwrap_or(0xFFFF_FFFF);
-    let emissive = win32.memory.read_u32(material + 12).unwrap_or(0);
+    let diffuse = read_color_value(win32, material);
+    let emissive = read_color_value(win32, material + 48);
     let Some(device) = win32.d3d9.devices.get_mut(&this) else {
         return D3DERR_INVALIDCALL;
     };
-    match feed(
-        device,
-        gfx9::OP_SET_MATERIAL,
-        &[d3dcom::argb_to_rgba(diffuse), d3dcom::argb_to_rgba(emissive)],
-    ) {
+    match feed(device, gfx9::OP_SET_MATERIAL, &[diffuse, emissive]) {
         Ok(()) => S_OK,
         Err(_) => D3DERR_INVALIDCALL,
     }
@@ -1421,12 +1458,22 @@ fn device_get_material(win32: &mut Win32, args: &[u64]) -> u64 {
     let Some(device) = win32.d3d9.devices.get(&this) else {
         return D3DERR_INVALIDCALL;
     };
+    // D3DMATERIAL9 (72 bytes): Diffuse@0, Ambient@16, Specular@32,
+    // Emissive@48 (all D3DCOLORVALUE float quads), Power@64,
+    // TextureTransform@68. Only the white diffuse / transparent
+    // emissive the translator supports is ever recorded, so the rest
+    // round-trips as zeros.
+    let _ = win32.memory.write(out, &[0u8; 72]);
     let diffuse = device.translator.state().material_diffuse();
-    let _ = win32.memory.write_u32(out, rgba_to_argb(diffuse.to_u32()));
-    let _ = win32.memory.write_u32(out + 4, 0);
-    let _ = win32.memory.write_u32(out + 8, 0);
-    let _ = win32.memory.write_u32(out + 12, 0);
-    let _ = win32.memory.write_u32(out + 16, 0);
+    let mut put = |at: u64, v: u8| {
+        let _ = win32
+            .memory
+            .write_u32(at, f32::from(v).div_euclid(255.0).to_bits());
+    };
+    put(out, diffuse.r);
+    put(out + 4, diffuse.g);
+    put(out + 8, diffuse.b);
+    put(out + 12, diffuse.a);
     S_OK
 }
 
@@ -2659,7 +2706,8 @@ fn vertex_buffer_get_desc(win32: &mut Win32, args: &[u64]) -> u64 {
     let _ = win32.memory.write_u32(out + 8, 0); // Usage
     let _ = win32.memory.write_u32(out + 12, 1); // Pool
     let _ = win32.memory.write_u32(out + 16, object.size);
-    let _ = win32.memory.write_u32(out + 20, object.format);
+    // D3DVERTEXBUFFER_DESC/D3DINDEXBUFFER_DESC are 20 bytes (5 fields):
+    // a sixth u32 at +20 corrupted the guest's following stack variable.
     S_OK
 }
 
@@ -2690,7 +2738,8 @@ fn index_buffer_get_desc(win32: &mut Win32, args: &[u64]) -> u64 {
     let _ = win32.memory.write_u32(out + 8, 0);
     let _ = win32.memory.write_u32(out + 12, 1);
     let _ = win32.memory.write_u32(out + 16, object.size);
-    let _ = win32.memory.write_u32(out + 20, object.format);
+    // D3DVERTEXBUFFER_DESC/D3DINDEXBUFFER_DESC are 20 bytes (5 fields):
+    // a sixth u32 at +20 corrupted the guest's following stack variable.
     S_OK
 }
 
@@ -2890,14 +2939,19 @@ fn swapchain_get_back_buffer(win32: &mut Win32, args: &[u64]) -> u64 {
     let this = d3dcom::com_this(win32, args, win32.d3d9.x86_com_this);
     let index = d3dcom::com_arg(win32, args, 0);
     let out = d3dcom::com_arg(win32, args, 2);
+    if out == 0 {
+        return E_POINTER;
+    }
     let device = win32.d3d9.objects.get(&this).map_or(0, |o| o.peer);
-    if index != 0 || out == 0 {
+    if index != 0 || device == 0 {
+        let _ = d3dcom::write_ptr(win32, out, 0);
         return D3DERR_INVALIDCALL;
     }
-    let _ = d3dcom::write_ptr(win32, out, 0);
-    // Reuse the device back-buffer path.
-    let _ = device;
-    D3DERR_NOTFOUND
+    // Delegate to the device backbuffer surface (previously this
+    // unconditionally returned D3DERR_NOTFOUND).
+    let (surface, hr) = backbuffer_surface(win32, device);
+    let _ = d3dcom::write_ptr(win32, out, surface);
+    hr
 }
 
 fn swapchain_get_device(win32: &mut Win32, args: &[u64]) -> u64 {

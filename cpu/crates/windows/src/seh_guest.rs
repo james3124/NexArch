@@ -70,9 +70,22 @@ pub fn walk_chain<M: GuestMemory>(
         let (previous, handler) = match width {
             4 => (
                 u64::from(memory.read_u32(current)?),
-                u64::from(memory.read_u32(current + 4)?),
+                u64::from(
+                    memory.read_u32(
+                        current
+                            .checked_add(4)
+                            .ok_or(NexError::InvalidAddress(current))?,
+                    )?,
+                ),
             ),
-            8 => (memory.read_u64(current)?, memory.read_u64(current + 8)?),
+            8 => (
+                memory.read_u64(current)?,
+                memory.read_u64(
+                    current
+                        .checked_add(8)
+                        .ok_or(NexError::InvalidAddress(current))?,
+                )?,
+            ),
             _ => return Err(NexError::InvalidConfig("invalid SEH pointer width")),
         };
         frames.push(GuestSehFrame {
