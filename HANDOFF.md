@@ -27,10 +27,23 @@ Working tree survives restarts.
   their LSDA fixtures encoded udata4 as `0x04`; with the corrected
   DW_EH_PE map (udata4 = `0x03`) they parse as udata8 and fail.
   Fixtures fixed in Batch B (this commit). Re-run: 0 FAILED.
-- Batch B (this commit, 22 files + this handoff): windows-crate
-  hardening + fixture fixes. NOT yet CI-verified at commit time —
-  the next CI run is the first full verification, including the
-  first-ever Kotlin compile (android job never ran for Batch A).
+- Batch B (commit `d3e7ef2`, 22 files + this handoff):
+  windows-crate hardening + fixture fixes. Pushed 2026-12-13
+  (the PAT pasted in chat was rejected by GitHub as revoked —
+  push used cached git credentials; unauthenticated API works
+  intermittently, artifact download needs auth).
+- Kotlin fix commit `7c98031`: `rememberSnackbarHostState()`
+  unresolved on Compose BOM 2024.09 → `remember { SnackbarHostState() }`
+  (DiagnosticsScreen). This was the ONLY Gradle compile error.
+- **CI run 49102273838 (7c98031): COMPLETED SUCCESS.** Rust job
+  ✅ (full workspace `cargo test --all-targets` green), Android
+  job ✅ (cargo-ndk build, 16KB alignment, Gradle
+  testDebug+assembleDebug/Release/AndroidTest, APK alignment,
+  artifact upload). Artifact: **`nexarch-apks-7c98031`**
+  (17.8 MB, id 16670979504). DT_NEEDED verification of the
+  bridge `.so` inside it is still pending an authenticated
+  download (unauthenticated returns 401; link itself succeeded
+  in CI against both stub libs).
 
 ## 2. Batch B contents (all in this commit)
 
@@ -136,9 +149,11 @@ tests, unwind.rs tests (2), nexarch-core session.rs tests (2 sites).
   fixture fix); nexarch-cpu 130+2.
 - Windows lib FULL run earlier: 449 passed, 2 failed (unwind
   fixtures — since fixed; unwind filter re-run 12 passed).
-- Remaining-crates workspace test (`--exclude windows/core/cpu/
-  logging`) was still RUNNING in background at commit time —
-  result unknown; CI (step 3) is authoritative.
+- Remaining-crates local test was cancelled by server restarts
+  (result unknown locally) — superseded by CI: full workspace
+  test passed in runs 49102273838 (and the rust job of
+  49098403492 for d3e7ef2). Android-target cargo check for
+  Batch B state: ✅ (1m48s, warnings only).
 - Kotlin: NOT compiled locally (no-local-APK-build rule). First
   compile happens in CI android job; if it fails, read the
   "surface gradle errors as annotations" step output via the
@@ -146,16 +161,13 @@ tests, unwind.rs tests (2), nexarch-core session.rs tests (2 sites).
 
 ## 4. Immediate next steps (in order)
 
-1. Confirm remaining-crates test result if a background
-   notification arrived; otherwise rely on CI.
-2. `cargo check -p nexarch-android-bridge -p gfx-android
-   --target aarch64-linux-android` in `cpu/` (Batch B recheck).
-3. Poll CI for this commit (authenticated API):
-   `GET /repos/james3124/NexArch/actions/runs?head_sha=<full-sha>`
-   then check-runs + annotations. (Unauthenticated API rate-limits
-   fast; head_sha filter returned 0 once — list recent runs.)
-4. When android job succeeds, download artifact
-   `nexarch-apks-<shortsha>`; verify bridge `.so`:
+1. ~~Confirm remaining-crates test result~~ — done via CI
+   (run 49102273838 success, see §1).
+2. ~~Android-target cargo check~~ — done, passes.
+3. ~~Poll CI~~ — done: run 49102273838 completed success.
+4. Download artifact `nexarch-apks-7c98031` (needs GitHub auth;
+   unauthenticated API returns 401 for downloads); verify
+   bridge `.so`:
    `readelf -d` must show BOTH `libandroid.so` and
    `libnativewindow.so` in DT_NEEDED; `nm -D` version-bound
    ANativeWindow symbols. (Build uses `cargo ndk -P 26` —
