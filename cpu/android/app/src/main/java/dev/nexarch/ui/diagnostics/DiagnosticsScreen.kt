@@ -95,7 +95,7 @@ fun DiagnosticsScreen(container: AppContainer, gameId: String?, onBack: () -> Un
         }
     }
 
-    val snackbarHostState = androidx.compose.material3.rememberSnackbarHostState()
+    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
     // Export snapshot captured at click time (guard-audit): mixing
     // one game's sessions with another's profile/logs is impossible.
     var pendingExportGame by remember { mutableStateOf<Game?>(null) }
