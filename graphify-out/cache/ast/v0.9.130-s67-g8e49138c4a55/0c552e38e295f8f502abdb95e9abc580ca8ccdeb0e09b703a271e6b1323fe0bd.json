@@ -1,1 +1,0 @@
-{"nodes": [{"id": "pkg_nexarch_common", "label": "nexarch-common", "file_type": "code", "type": "package", "ecosystem": "cargo", "source_file": "cpu/crates/nexarch-common/Cargo.toml", "source_location": "L1"}], "edges": []}
