@@ -33,6 +33,14 @@ pub struct Fragment {
 /// dispatch).
 pub trait Shade {
     fn shade(&self, tri: &TriRec, frag: &Fragment) -> Rgba8;
+
+    /// Fragment evaluation with discard support. The default forwards to
+    /// [`Shade::shade`]; the DXBC pixel-shader path overrides it and
+    /// returns `None` for discarded fragments — the rasterizer then skips
+    /// the colour write and depth update entirely.
+    fn shade_fragment(&self, tri: &TriRec, frag: &Fragment) -> Option<Rgba8> {
+        Some(self.shade(tri, frag))
+    }
 }
 
 /// Per-tile raster counters, accumulated by the caller.
@@ -388,7 +396,10 @@ pub fn rasterize_tri<S: Shade>(
                         inv_w,
                         bary,
                     };
-                    let src = shader.shade(tri, &frag);
+                    let Some(src) = shader.shade_fragment(tri, &frag) else {
+                        // Discarded fragment: no colour write, no depth update.
+                        continue;
+                    };
                     let dst = Rgba8::from_u32(target.pixel_at(lx, ly));
                     let out = src.blend_over(dst);
                     target.write(lx, ly, out.to_u32());

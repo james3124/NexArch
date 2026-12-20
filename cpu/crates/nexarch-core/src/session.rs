@@ -14,7 +14,7 @@ use std::path::Path;
 
 use gfx_core::{Config, InputEvent, Stats, Surface};
 use nexarch_audio::Mixer;
-use nexarch_common::{GuestArch, GuestMemory, NexError, Result};
+use nexarch_common::{CompatEventKind, CompatEventLog, GuestArch, GuestMemory, NexError, Result};
 use nexarch_cpu::{Decoder, Executor, Gpr, GuestScheduler, GuestThreadState, StepOutcome};
 use nexarch_graphics::{D3DCommand, GraphicsApi, GraphicsDevice};
 use nexarch_input::InputState;
@@ -40,11 +40,22 @@ use crate::memory::CoreMemory;
 const STACK_BASE: u64 = 0x7000_0000;
 const STACK_SIZE: usize = 16 * 1024 * 1024;
 
-/// Base of synthetic API thunks registered by the host.
+/// Base of synthetic API thunks registered by the host. Established
+/// test-scratch space starts at `0x6000_0000` just above the practical
+/// thunk region; fixed host pages (e.g. [`TLS_SENTINEL`]) live in the
+/// high cluster near [`SEH_HEAD`], so the growing thunk array never
+/// collides with a mapped page.
 const THUNK_BASE: u64 = 0x5000_0000;
-const THUNK_STRIDE: u64 = 0x100;
-/// `HLT` slot used as a fake return address for TLS callbacks.
-const TLS_SENTINEL: u64 = 0x5000_1000;
+/// Stride between synthetic API thunks. Page-aligned on purpose: each
+/// thunk byte is added through `CoreMemory::add`, and a second thunk on
+/// the same committed page would take the unaligned fallback, which
+/// rejects shared-memory overlaps (`install_api_thunk` → OutOfMemory).
+const THUNK_STRIDE: u64 = 0x1000;
+/// `HLT` slot used as a fake return address for TLS callbacks. Placed in
+/// the free gap of the high fixed-page cluster (between the end of the
+/// [`SEH_HEAD`] region and [`PEB_BASE`]) — clear of both the growing
+/// thunk region and the `0x6000_xxxx` test-scratch pages.
+const TLS_SENTINEL: u64 = 0x7ffe_2000;
 /// Base of per-guest-thread stack regions (above the 16 MiB main stack
 /// plus its guard page).
 const THREAD_STACK_BASE: u64 = 0x7300_0000;
@@ -233,6 +244,12 @@ pub struct NexArch<S: Surface> {
     arch: GuestArch,
     api_hooks: BTreeMap<u64, (String, String)>,
     cxx_tables: BTreeMap<u64, CxxUnwindTable>,
+    /// Per-session aggregated compat events (MF0 of
+    /// `docs/missing_functions_plan.md`; taxonomy `docs/compat_patch_plan.md`
+    /// §2): unknown API/export names, unsupported opcodes, loader
+    /// rejections — the demand data that prioritises the §3.3/§3.4 long
+    /// tail instead of static-scan guesses.
+    compat_events: CompatEventLog,
     /// Per-module MSVC/GCC/simple exception metadata registered by the loader.
     unwind_registry: UnwindRegistry,
     /// Per-guest-address `INIT_ONCE` state (pending/completed plus parked
@@ -1179,6 +1196,7 @@ impl<S: Surface> NexArch<S> {
             arch: config.arch,
             api_hooks: BTreeMap::new(),
             cxx_tables: BTreeMap::new(),
+            compat_events: CompatEventLog::new(),
             unwind_registry: UnwindRegistry::new(),
             init_once: BTreeMap::new(),
             function_table_callback_depth: 0,
@@ -1213,9 +1231,28 @@ impl<S: Surface> NexArch<S> {
         // (The only non-shared backing left is `CoreMemory`'s small flat
         // fallback for synthetic unaligned buffers; see its module docs.)
         let mut mem_view = self.win32.memory.shared_view();
-        let base = self
+        let base = match self
             .loader
-            .load_bytes(name, bytes, &mut mem_view, &mut self.win32)?;
+            .load_bytes(name, bytes, &mut mem_view, &mut self.win32)
+        {
+            Ok(base) => base,
+            Err(error) => {
+                // MF0: loader rejections are fileable compat events
+                // (`docs/compat_patch_plan.md` §2 `LOADER_REJECT`); the
+                // precise reason stays in the returned error and session log.
+                self.record_compat_event(CompatEventKind::LoaderReject, name.to_owned());
+                return Err(error);
+            }
+        };
+        // MF0: unresolved static imports are `MISSING_EXPORT` demand signals
+        // (`docs/compat_patch_plan.md` §2) — aggregated per session so
+        // priority arguments cite device data instead of static scans alone.
+        for unresolved in self.loader.unresolved_symbols() {
+            self.record_compat_event(
+                CompatEventKind::MissingExport,
+                format!("{}!{}", unresolved.target_module, unresolved.symbol),
+            );
+        }
 
         self.image_base = base;
         self.win32.set_main_module_base(base);
@@ -1692,6 +1729,14 @@ impl<S: Surface> NexArch<S> {
             .name
             .clone();
         if nexarch_windows::api::resolve(&module, &name).is_none() {
+            // MF0: dynamic-demand discovery — the guest asked for an export
+            // the engine does not provide (`docs/compat_patch_plan.md` §2).
+            // Static import scans undercount this path (plan §12), so the
+            // miss is aggregated per session instead of guessed at.
+            self.record_compat_event(
+                CompatEventKind::UnsupportedApi,
+                format!("{module}!{name}"),
+            );
             return None;
         }
         self.win32.last_error = 0;
@@ -3550,6 +3595,24 @@ impl<S: Surface> NexArch<S> {
         self.win32.gl.diagnostics()
     }
 
+    /// Record a compatibility event for this session (MF0 measurement
+    /// plumbing; `docs/compat_patch_plan.md` §2). Events aggregate by
+    /// `(kind, key)` with the session step count as the timestamp; the log
+    /// is bounded (distinct keys and key length caps live in
+    /// `nexarch_common::compat`).
+    pub fn record_compat_event(&mut self, kind: CompatEventKind, key: impl Into<String>) {
+        let step = self.steps;
+        self.compat_events.record(kind, key, step);
+    }
+
+    /// The session's aggregated compatibility events, sorted by kind then
+    /// key — the input the Shell renders into a compatibility report
+    /// (`docs/compat_patch_plan.md` §3.3).
+    #[must_use]
+    pub fn compat_events(&self) -> &CompatEventLog {
+        &self.compat_events
+    }
+
     /// Golden hash (FNV-1a over packed RGBA8888) of the CPU framebuffer
     /// the guest OpenGL surface draws into.
     #[must_use]
@@ -4939,10 +5002,40 @@ impl<S: Surface> NexArch<S> {
         Ok(outcome)
     }
 
+    /// Record an `UNKNOWN_OPCODE` compat event keyed by the instruction
+    /// bytes at the faulting RIP (up to 8 bytes, read byte-wise so a short
+    /// mapping still yields a key), falling back to the address when nothing
+    /// is readable. The same encoding aggregates across call sites
+    /// (`docs/compat_patch_plan.md` §2).
+    fn record_unknown_opcode(&mut self, address: u64) {
+        let mut bytes = [0u8; 8];
+        let mut len = 0;
+        while len < bytes.len() {
+            let mut b = [0u8; 1];
+            if self.cpu.mem.read(address + len as u64, &mut b).is_err() {
+                break;
+            }
+            bytes[len] = b[0];
+            len += 1;
+        }
+        let key = if len > 0 {
+            bytes[..len]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        } else {
+            format!("@{address:#x}")
+        };
+        self.record_compat_event(CompatEventKind::UnknownOpcode, key);
+    }
+
     /// Translate a CPU fault into an SEH record. A handler that claims the
     /// exception resumes execution after the faulting instruction; otherwise
     /// the original error is returned to the caller.
     fn dispatch_exception(&mut self, error: &NexError, address: u64) -> Result<StepOutcome> {
+        if matches!(error, NexError::Unsupported(_)) {
+            self.record_unknown_opcode(address);
+        }
         let code = match error {
             NexError::InvalidAddress(_) | NexError::AccessDenied => EXCEPTION_ACCESS_VIOLATION,
             NexError::Decode { .. } | NexError::Unsupported(_) => EXCEPTION_ILLEGAL_INSTRUCTION,
@@ -6954,6 +7047,114 @@ mod tests {
         assert_eq!((pixel.r, pixel.g, pixel.b), (255, 0, 0));
     }
 
+    /// MF1 item 1 guest-visible proof: the full D3D12 COM chain —
+    /// device → allocator → list → OMSetRenderTargets →
+    /// ClearRenderTargetView → Close → ExecuteCommandLists — drains
+    /// through `call_api` into the graphics device and presents to the
+    /// surface (the D3D11 clear-token test is the same shape for D3D11;
+    /// the windows-crate d3d12 unit tests cover COM → translator).
+    #[test]
+    fn d3d12_command_list_executes_to_the_surface() {
+        let mut s = session64();
+        let protect = nexarch_common::Protect::ReadWrite;
+        let alloc = |s: &mut NexArch<HeapSurface>, size: u64| {
+            s.win32.memory.allocate(size, protect).unwrap()
+        };
+        // x64 vtable slot address for a COM object.
+        fn slot_addr(w: &Win32, object: u64, index: usize) -> u64 {
+            let vtable = nexarch_windows::d3dcom::read_ptr(w, object);
+            nexarch_windows::d3dcom::read_ptr(w, vtable + index as u64 * 8)
+        }
+
+        // D3D12CreateDevice: feature level 11_0; IID pointer 0 skips the
+        // interface check (the thunk validates only non-null IIDs).
+        let device_out = alloc(&mut s, 8);
+        assert_eq!(
+            s.win32
+                .dispatch("d3d12.dll", "D3D12CreateDevice", &[0, 0xb000, 0, device_out])
+                .unwrap(),
+            0
+        );
+        let device = s.win32.memory.read_u64(device_out).unwrap();
+        assert_ne!(device, 0);
+
+        // Command allocator + command list.
+        let alloc_out = alloc(&mut s, 8);
+        let create_alloc = slot_addr(&s.win32, device, 9);
+        assert_eq!(
+            s.win32.call_address(create_alloc, &[device, 0, 0, alloc_out]),
+            Some(0)
+        );
+        let allocator = s.win32.memory.read_u64(alloc_out).unwrap();
+        let list_out = alloc(&mut s, 8);
+        let create_list = slot_addr(&s.win32, device, 12);
+        assert_eq!(
+            s.win32.call_address(create_list, &[device, 0, 0, allocator, 0, 0, list_out]),
+            Some(0)
+        );
+        let list = s.win32.memory.read_u64(list_out).unwrap();
+        assert_ne!(list, 0);
+
+        // Bind a render target (zeroed RTV array — the emulated clear
+        // targets the bound device surface) and clear to opaque red.
+        let rtv_array = alloc(&mut s, 8);
+        let om_set = slot_addr(&s.win32, list, 46);
+        assert_eq!(
+            s.win32.call_address(om_set, &[list, 1, rtv_array, 0, 0]),
+            Some(0),
+            "diagnostics: {:?}",
+            s.win32.d3d12.diagnostics()
+        );
+        let color = alloc(&mut s, 16);
+        for (i, value) in [1.0f32, 0.0, 0.0, 1.0].iter().enumerate() {
+            s.win32
+                .memory
+                .write_u32(color + i as u64 * 4, value.to_bits())
+                .unwrap();
+        }
+        let clear_rtv = slot_addr(&s.win32, list, 48);
+        assert_eq!(
+            s.win32.call_address(clear_rtv, &[list, 0, color, 0, 0]),
+            Some(0),
+            "diagnostics: {:?}",
+            s.win32.d3d12.diagnostics()
+        );
+
+        // Close the list, create the queue, execute: the translated
+        // commands now sit in the D3D12 state queue.
+        let close = slot_addr(&s.win32, list, 9);
+        assert_eq!(s.win32.call_address(close, &[list]), Some(0));
+        let queue_out = alloc(&mut s, 8);
+        let create_queue = slot_addr(&s.win32, device, 8);
+        assert_eq!(
+            s.win32.call_address(create_queue, &[device, 0, 0, queue_out]),
+            Some(0)
+        );
+        let queue = s.win32.memory.read_u64(queue_out).unwrap();
+        let lists = alloc(&mut s, 8);
+        s.win32.memory.write_u64(lists, list).unwrap();
+        let execute = slot_addr(&s.win32, queue, 10);
+        assert_eq!(
+            s.win32.call_address(execute, &[queue, 1, lists]),
+            Some(0),
+            "diagnostics: {:?}",
+            s.win32.d3d12.diagnostics()
+        );
+
+        // The next API call drains the queue into the graphics device
+        // (call_api tail → drain_d3d12_commands); Present shows it.
+        s.call_api("kernel32.dll", "GetTickCount").unwrap();
+        let before = s.surface().presents();
+        s.call_api("dxgi.dll", "Present").unwrap();
+        assert!(s.surface().presents() > before);
+        let pixel = gfx_core::Rgba8::from_u32(s.surface().pixels_u32()[0]);
+        assert_eq!(
+            (pixel.r, pixel.g, pixel.b),
+            (255, 0, 0),
+            "the executed D3D12 clear must reach the surface"
+        );
+    }
+
     #[test]
     fn d3d11_viewport_and_scissor_do_not_reject_draws() {
         let mut s = session64();
@@ -7149,6 +7350,62 @@ mod tests {
         let bad = b"NoSuchExport\0";
         s.cpu.mem.write(sp - 0x80, bad).unwrap();
         assert!(s.guest_get_proc_address(0x7000_0000, sp - 0x80).is_none());
+    }
+
+    #[test]
+    fn compat_events_aggregate_get_proc_address_misses() {
+        let mut s = session();
+        let sp = s.cpu.regs.read(Gpr::Rsp, 4);
+        let name = b"NoSuchCompatExport\0";
+        s.cpu.mem.write(sp - 0x100, name).unwrap();
+        // Two misses of the same name aggregate into one event (MF0).
+        assert!(s.guest_get_proc_address(0x7000_0000, sp - 0x100).is_none());
+        assert!(s.guest_get_proc_address(0x7000_0000, sp - 0x100).is_none());
+        let events = s.compat_events();
+        assert_eq!(events.len(), 1);
+        let event = events.events().next().expect("one event");
+        assert_eq!(event.kind, CompatEventKind::UnsupportedApi);
+        assert_eq!(event.count, 2);
+        assert!(event.key.ends_with("!NoSuchCompatExport"));
+    }
+
+    #[test]
+    fn compat_events_record_unknown_opcode() {
+        let mut s = session();
+        // Bare 0F E6 is invalid in x86 (it is a CVT* form only with a
+        // 66/F2/F3 prefix) — the decoder reports Opcode::Unknown and the
+        // executor maps it to NexError::Unsupported (same fixture as the
+        // decoder's own SSE test). Note: 8F/C9 would NOT work — the XOP
+        // escape at decoder.rs intercepts 8F with modrm&0x1f >= 8.
+        let addr = 0x1_0000;
+        assert!(s.cpu.mem.add(addr, vec![0x0f, 0xe6, 0xc0]));
+        s.loaded = true;
+        s.cpu.regs.rip = addr;
+        let _ = s.step();
+        let events = s.compat_events();
+        assert_eq!(events.len(), 1);
+        let event = events.events().next().expect("one event");
+        assert_eq!(event.kind, CompatEventKind::UnknownOpcode);
+        assert!(
+            event.key.starts_with("0fe6c0"),
+            "key should lead with the faulting bytes: {}",
+            event.key
+        );
+        assert_eq!(event.count, 1);
+    }
+
+    #[test]
+    fn compat_events_record_loader_reject() {
+        let mut s = session();
+        // A truncated MZ header is not a loadable PE.
+        assert!(s
+            .load("broken.exe", &[0x4d, 0x5a, 0x90, 0x00])
+            .is_err());
+        let events = s.compat_events();
+        assert_eq!(events.len(), 1);
+        let event = events.events().next().expect("one event");
+        assert_eq!(event.kind, CompatEventKind::LoaderReject);
+        assert_eq!(event.key, "broken.exe");
     }
 
     #[test]

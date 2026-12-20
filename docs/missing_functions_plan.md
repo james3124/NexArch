@@ -3,7 +3,8 @@
 > **Status:** plan, 2026-12-11. Companion documents:
 > `docs/runtime_compat_mapping.md` (the inventory this plan
 > operationalises — symbol-level evidence per DLL), `docs/opcode_mapping.md`
-> (CPU coverage), `docs/renpy_runtime_mapping.md`, and
+> (CPU coverage), `docs/renpy_runtime_mapping.md`,
+> `docs/unity_runtime_mapping.md`, and
 > `docs/compat_patch_plan.md` (how gaps discovered on devices get
 > reported and hot-patched while this plan's work is in flight).
 > `docs/kotlin_shell_plan.md` §16.3 owns how failures surface in the UI.
@@ -85,7 +86,7 @@ games · **P2** = polish, fidelity, rare paths.
 | `CheckCounter*` / `CheckFeatureSupport` beyond current answers | `d3d11!Check*` | Honest partial answers | Answer from the translator's real capability set (formats, tiers) instead of constants. |
 | `D3D12SerializeRootSignature` | `d3d12!D3D12SerializeRootSignature` | Fails diagnostic (no root-signature model) | Model root signatures (descriptor tables/root CBVs) — prerequisite for real D3D12 execution. |
 | `D3D12GetInterface` | `d3d12!D3D12GetInterface` | `CLASS_E_CLASSNOTAVAILABLE` | Return the device interface object once root signatures exist. |
-| `DXGIGetDebugInterface1` | `dxgi!DXGIGetDebugInterface1` | Not exported | Debug-layer object (mostly no-op validation hooks); export with inert-but-correct vtable. |
+| `DXGIGetDebugInterface1` | `dxgi!DXGIGetDebugInterface1` | Exported; honest `E_NOINTERFACE` + null out-pointer (`d3d11.rs` `dxgi_get_debug_interface`, both names registered; no debug layer modelled) | Only build an inert debug-layer object if a device report demands it |
 | Remaining `E_NOTIMPL` vtable slots | `d3d11!*` (14 slots across d3d9/d3d11/d3d12/d3dcom per grep) | `E_NOTIMPL` | Enumerate per-interface from the COM headers; implement or document per slot in `runtime_compat_mapping.md` §6.2. |
 | Real font outlines (GDI) | `gdi32!CreateFont*` rendering | 8×8 raster font stands in (`TextOut*`) | Embed a vector font rasterizer (public-domain TTF subset) behind the existing `TextOut` path; keep 8×8 as fallback. |
 
@@ -106,16 +107,16 @@ games · **P2** = polish, fidelity, rare paths.
 
 | Function | DLL | State today | Notes |
 |---|---|---|---|
-| `WSASocketW`, `WSADuplicateSocketW` | `ws2_32` | Missing (extended socket creation) | Map onto the existing socket model (protocol/provider info ignored → real socket). |
-| `WSASendTo`, `WSARecvFrom` | `ws2_32` | Missing (buffer datagram variants exist) | Thin wrappers over `sendto`/`recvfrom` paths. |
-| `WSAAddressToStringW` / `WSAStringToAddressW` | `ws2_32` | Missing | Text conversion over `sockaddr` ↔ string (host resolver for names). |
-| `GetNameInfoW`, `inet_ntop` | `ws2_32` | Missing (A forms exist) | Wide-form twins of implemented calls. |
+| `WSASocketW` / `WSADuplicateSocketW` | `ws2_32` | Implemented for ordinary sockets and same-process duplication; cross-process duplication returns `WSAEINVAL` | Wine-compatible `WSAPROTOCOL_INFOW` marker (`0xff00ff00`) and reopen path in `api.rs`. |
+| `WSASendTo`, `WSARecvFrom` | `ws2_32` | Implemented over the existing socket model | Gather/scatter `WSABUF` arrays and report byte counts/source addresses. |
+| `WSAAddressToStringW` / `WSAStringToAddressW` | `ws2_32` | Implemented (A/W forms) | Numeric `sockaddr` ↔ text conversion with buffer/length checks. |
+| `GetNameInfoW`, `inet_ntop` | `ws2_32` | Implemented | Wide-form name resolution and numeric address conversion. |
 | Overlapped/async WSA + blocking-socket parking | `ws2_32` | Would-block returns recorded; no completion semantics | OVERLAPPED completion via the scheduler event path (mirrors file async IO below). |
-| `Get/SetNamedSecurityInfoW` | `advapi32` | Missing (named-object security) | Record descriptors by name in the sandbox store (ACLs already recorded, not enforced). |
-| `OpenProcessToken` (+ token family) | `advapi32` | Missing | Synthetic token handle with the recorded security posture. |
+| `Get/SetNamedSecurityInfoW` | `advapi32` | Partial: basic get/set paths exist | `SetNamedSecurityInfoW` does not yet persist descriptors; ACLs remain recorded, not enforced. |
+| `OpenProcessToken` (+ token family) | `advapi32` | Implemented synthetic token handles | Process/thread token creation and duplication use the sandbox security posture. |
 | `RegNotifyChangeKeyValue` | `advapi32` | Missing | Watch registration + event fire on sandboxed registry writes. |
-| `CreateProcessAsUserW` | `advapi32` | Missing | Delegate to `CreateProcess` model (no user switching in sandbox). |
-| CryptoAPI beyond SHA-1/MD5 | `advapi32`/`bcrypt` | Other algorithms `ERROR_NOT_SUPPORTED` | Add SHA-256/512 (bcrypt already has AES; hash set is small). |
+| `CreateProcessAsUserW` | `advapi32` | Implemented as a delegation to the existing `CreateProcessW` model | The token argument is skipped; no user switching is performed in the sandbox. |
+| CryptoAPI beyond SHA-1/MD5 | `advapi32`/`bcrypt` | SHA-256 and SHA-512 implemented; other algorithms remain unsupported | Known-answer tests cover both CryptoAPI and BCrypt paths. |
 | `CertGetCertificateChain`, `CertVerifyCertificateChainPolicy` | `crypt32` | Approximations | Real chain building over mounted system stores (currently empty) — value is low until a game verifies TLS chains offline. |
 | SSPI (`secur32`) | `secur32` | Honest failure codes only | Real SSPI needs a TLS stack — defer; keep honest codes. |
 | NCrypt key storage | `ncrypt` | Honest failures (`NTE_*`) | Persisted key store file format if a game demands it (compat reports will say). |
@@ -129,11 +130,17 @@ games · **P2** = polish, fidelity, rare paths.
 | `IErrorInfo` method execution | `ole32` | Pointer stored, methods not executed | Guest COM object with working `GetDescription`/`GetSource`/`HelpFile`. |
 | `GetObjectA/W` completeness | `gdi32` | Fills BITMAP/LOGBRUSH/LOGFONTW from object model | Fill the remaining object types as games demand them. |
 
+Reference implementation: [Wine `WS_DuplicateSocket`](https://github.com/wine-mirror/wine/blob/2ec53b8025b1e2575fa0a7e48c5e5626eedff337/dlls/ws2_32/socket.c#L821-L856),
+[Wine `WSASocketW` marker handling](https://github.com/wine-mirror/wine/blob/2ec53b8025b1e2575fa0a7e48c5e5626eedff337/dlls/ws2_32/socket.c#L4158-L4165),
+and [Wine `WSAPROTOCOL_INFOW`](https://github.com/wine-mirror/wine/blob/2ec53b8025b1e2575fa0a7e48c5e5626eedff337/include/winsock2.h#L743-L765).
+NexArch implements the same-process alias and marker; cross-process
+`DuplicateHandle` semantics remain unsupported and return `WSAEINVAL`.
+
 ### 3.4 Audio & input (P1)
 
 | Function / capability | Compat key | State today | Implementation sketch |
 |---|---|---|---|
-| DirectInput 8 | `dinput8.dll` (absent entirely) | Older games (pre-XInput era) poll via DI8 | Device objects over `input::InputState` (keyboard/mouse/pad), `IDirectInput8::CreateDevice`, acquire/poll/get-device-state. |
+| DirectInput 8 | `dinput8.dll` | Implemented system keyboard, mouse and gamepad COM devices over `input::InputState` | `DirectInput8Create`, `CreateDevice`, acquire/poll and `GetDeviceState` are implemented in `dinput8.rs`; unsupported force-feedback slots remain honest `E_NOTIMPL`. |
 | XAudio2 | `xaudio2_*` (absent) | Modern indie titles increasingly use XAudio2 voices | Voice graph → existing `RingSink` mixer: buffers, volume/pan/frequency, callbacks. Report-driven priority. |
 | WASAPI | `mmdeviceapi` (absent) | Rare in games; mostly tools | Defer unless compat reports demand it. |
 | DirectSound 3D buffers | `dsound!IDirectSound3D*` | 2D buffers only ("no 3D buffers") | 3D listener/buffer position → per-buffer gain/pan from distance (cheap approximation first). |
@@ -155,17 +162,51 @@ Sequencing follows impact on "a game actually runs", not ease:
 
 ### MF0 — Measurement plumbing (unblocks prioritisation)
 
-- [ ] Compat-event counters for the §3.3/§3.4 long tail wired from
+- [x] Compat-event counters for the §3.3/§3.4 long tail wired from
       session layer (unknown API/export names aggregated per session),
       per `compat_patch_plan.md` §2 — after this, priority arguments
       cite device data instead of static scans alone.
-- [ ] Harness fixture template: one tiny PE per function (call →
+      *(Implemented 2026-12-14: `CompatEventLog` in `nexarch-common`
+      (`compat.rs`, bounded aggregation by `(kind, key)` with count and
+      first/last step), owned by the session (`NexArch::compat_events()`,
+      `record_compat_event()`). Engine sources wired: `GetProcAddress`
+      misses → `UNSUPPORTED_API`, unresolved static imports →
+      `MISSING_EXPORT`, CPU unsupported encodings → `UNKNOWN_OPCODE`
+      (keyed by faulting instruction bytes), PE load failures →
+      `LOADER_REJECT`. Follow-ups: Shell-side report rendering/§3.3
+      serialization, `GUEST_HANG_SUSPECT` from the watchdog, and a
+      device-session export path.)*
+- [x] Harness fixture template: one tiny PE per function (call →
       assert guest-visible result), reusing the existing test-app
       pattern in `cpu/src/executor.rs` test suites.
+      *(Implemented 2026-12-14: `crates/nexarch-core/tests/
+      compat_fixtures.rs` — synthetic two-section PE builder (.text RX +
+      .data RW), `Asm` x86-32 encoders (push imm8/imm32, `call [slot]`,
+      store-EAX, hlt), and a `run_fixture` harness that installs APIs as
+      session thunks into IAT-style slots and asserts the guest-visible
+      result. Proven with three call shapes: immediate-argument
+      round-trip (`SetLastError`/`GetLastError`), pointer argument
+      (`GetModuleHandleA` with a `.data` string), zero-argument
+      (`GetCurrentProcessId`). Enabling session fixes: page-aligned
+      `THUNK_STRIDE` so multiple thunks install per session (the old
+      0x100 stride made the second `install_api_thunk` fail OOM on the
+      committed page), and `TLS_SENTINEL` relocated to the high
+      fixed-page cluster (it sat on the `0x6000_xxxx` test-scratch
+      pages). Per-function fixtures land with each plan item's done
+      criteria.)*
 
 ### MF1 — Execution depth that changes what games can do (P0)
 
-- [ ] D3D12 command-list execution to surface.
+- [x] D3D12 command-list execution to surface.
+      *(Verified complete 2026-12-14: the drain path (`call_api` tail →
+      `drain_d3d12_commands` → `graphics.execute` → present) was already
+      wired; evidence now covers all three links — windows-crate unit
+      tests (COM → translator/queue), `d3d12_conformance_minimal_scene`
+      (token stream → surface pixels, golden-deterministic), and a new
+      session-level fixture `d3d12_command_list_executes_to_the_surface`
+      proving the full guest-visible chain: device → allocator → list →
+      OMSetRenderTargets → ClearRenderTargetView → Close →
+      ExecuteCommandLists → drain → Present → red pixel on the surface.)*
 - [ ] Full PS program execution (replace CB0 tint).
 - [ ] GS output feeding the rasterizer.
 - [ ] Render-to-texture beyond RGBA8/BGRA8 copy-back.
@@ -183,7 +224,8 @@ render through the full path in the harness with presented frames;
       handlers in `RtlUnwindEx`).
 - [ ] Overlapped/async IO completion semantics (file + WSA):
       completion routines/ports over the scheduler wait path.
-- [ ] DirectInput 8 device objects.
+- [x] DirectInput 8 device objects, including keyboard/mouse/gamepad
+  `GetDeviceState`; verified by the COM-level keyboard fixture.
 
 Exit gate: a C++-exception-throwing fixture PE catches and recovers;
 an overlapped-read fixture completes via completion routine; a
@@ -193,10 +235,12 @@ DI8-polling fixture reads pad state.
 
 Ordered by compat-report volume, seeded with this list:
 
-- [ ] `ws2_32` extended family (`WSASocketW` … `inet_ntop`).
+- [x] `ws2_32` extended family (`WSASocketW` … `inet_ntop`), including
+  same-process `WSADuplicateSocketW`; cross-process handle duplication is
+  explicitly unsupported and returns `WSAEINVAL`.
 - [ ] XAudio2 voice subset (if reports demand it).
 - [ ] Named-object security + token APIs + `RegNotifyChangeKeyValue`.
-- [ ] SHA-256/512 for CryptoAPI/bcrypt.
+- [x] SHA-256/512 for CryptoAPI/bcrypt, with known-answer tests for both APIs.
 - [ ] PE icon extraction (icons in shell/user32 paths).
 - [ ] IME composition state.
 - [ ] Font outlines (vector rasterizer behind `TextOut`).

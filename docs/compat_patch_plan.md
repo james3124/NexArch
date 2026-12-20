@@ -58,6 +58,19 @@ Events are **aggregated per session** (kind + key, count, first/last
 seen at step N): a game hitting an unknown opcode 40 000 times
 produces one report line, not 40 000.
 
+> **Engine-side recorder (landed 2026-12-14, MF0 of
+> `missing_functions_plan.md`):** the aggregation above exists in the
+> engine as `CompatEventLog` (`nexarch-common/src/compat.rs`), owned by
+> the session and readable via `NexArch::compat_events()`. Wired
+> sources: `GetProcAddress` misses → `UNSUPPORTED_API` (key
+> `module!symbol`), unresolved static imports → `MISSING_EXPORT`, CPU
+> unsupported encodings → `UNKNOWN_OPCODE` (key = faulting instruction
+> bytes), PE load failures → `LOADER_REJECT` (key = module name). Both
+> growth axes are bounded (distinct-key cap + key-length clamp; overflow
+> is counted, never silent). Still open: `GUEST_HANG_SUSPECT` (watchdog
+> verdict, Shell side), the §3.3 JSON/Markdown rendering, and the
+> session→Shell export path that feeds the Diagnostics screen.
+
 ## 3. Filing a report (CP0 — no permission change)
 
 ### 3.1 The two handoff paths

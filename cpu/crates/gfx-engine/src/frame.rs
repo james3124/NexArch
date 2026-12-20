@@ -162,6 +162,7 @@ impl<'a, S: Surface> Frame<'a, S> {
                 textures: self.device.textures.arena(),
                 lighting: self.device.lighting,
                 cb_tint: self.device.cb_tint,
+                ps_programs: self.device.ps_programs.as_slice(),
             };
             let counters = &self.device.counters;
             let total_tiles = (tiles_x as usize) * (tiles_y as usize);

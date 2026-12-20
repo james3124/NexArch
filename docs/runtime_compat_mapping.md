@@ -174,7 +174,9 @@ Totals per game (all modules, literal scan 2026-12-11): 6th Month 4,239 /
 4,264 slots covered; Hokage 3,715 / 3,983; NTR Kazoku 1,561 / 1,561.
 Ordinals and guest-DLL imports are excluded; see the header note on the
 remaining false-positive classes. Per-binary detail for the Ren'Py tree is
-in `renpy_runtime_mapping.md` Appendix B.
+in `renpy_runtime_mapping.md` Appendix B. The Unity runtime view (boot
+path, dynamic graphics demand map, launcher-side packaging conventions)
+is in `unity_runtime_mapping.md`.
 
 ## 5. Win32 API surface
 
@@ -300,13 +302,12 @@ the sandbox policy remains the only access control. `secur32` (SSPI) and
 (`SEC_E_UNSUPPORTED_FUNCTION`, `SEC_E_SECPKG_NOT_FOUND`, `NTE_*`) because no
 TLS stack or persisted key store exists. The registry surface now covers
 the full imported set (§5.1, including legacy forms and
-`RegQueryInfoKey`/`RegSaveKey`/`RegLoadKey`). Still missing: named-object
-security (`Get/SetNamedSecurityInfoW`), token APIs
-(`OpenProcessToken`), `RegNotifyChangeKeyValue`,
-`CreateProcessAsUserW`, MD5/other CryptoAPI algorithms,
-... BCrypt hashing
-(`BCryptOpenAlgorithmProvider`/`CreateHash`/`HashData`/`FinishHash`/
-`DestroyHash`/`GetProperty`, SHA-1) is implemented. Crypt32 now parses
+`RegQueryInfoKey`/`RegSaveKey`/`RegLoadKey`). Basic named-object security
+and token APIs exist, but `RegNotifyChangeKeyValue` and full named-object
+security persistence remain unfinished. `CreateProcessAsUserW` delegates to
+the existing `CreateProcessW` model without user switching. CryptoAPI and
+BCrypt hashing now support MD5, SHA-1, SHA-256 and SHA-512, with
+known-answer tests for the SHA-2 paths. Crypt32 now parses
 real X.509 DER: `CertCreateCertificateContext` builds guest
 `CERT_CONTEXT`/`CERT_INFO` structures, and `CertEnumCertificatesInStore`,
 `CertAddEncodedCertificateToStore`, `CertAddCertificateContextToStore`,
@@ -443,7 +444,8 @@ the CB0 vec4s the bound PS reads) rather than full program execution.
   `XInputGetCapabilities`, `XInputEnable`, `XInputGetBatteryInformation`,
   `XInputGetKeystroke` (plus `XInputGetDSoundAudioDeviceGuids` in 1_3).
   Slot 0 is the keyboard-backed pad; vibration requests are stored per slot;
-  `dinput8` is absent.
+  `dinput8` now provides system keyboard, mouse and gamepad COM devices over
+  the same input state, with acquire/poll and `GetDeviceState` support.
 - The `XINPUT_*` structures are pointer-free (16-byte `XINPUT_STATE`,
   20-byte `XINPUT_CAPABILITIES`, 4-byte `XINPUT_VIBRATION`, 8-byte
   `XINPUT_KEYSTROKE`, 2-byte `XINPUT_BATTERY_INFORMATION`), so the layout is
@@ -468,11 +470,13 @@ host-backed socket I/O and event selection: `WSAStartup`, `WSACleanup`,
 `freeaddrinfo`, `GetAddrInfoExW`, `FreeAddrInfoEx`/`FreeAddrInfoW`,
 `getnameinfo`, `gethostname`, `gethostbyname`, `gethostbyaddr`,
 `getprotobyname`, `getservbyname`, `getservbyport`, `inet_addr`
-and `inet_ntoa`. Still missing at the ws2_32 boundary: `WSASocketW` and
-`WSADuplicateSocketW` (extended socket creation), `WSASendTo`/`WSARecvFrom`
-(datagram variants of the buffer APIs), `WSAAddressToStringW`/
-`WSAStringToAddressW` (address text conversion), `GetNameInfoW` (wide form)
-and `inet_ntop`.
+and `inet_ntoa`. The extended surface is also implemented: `WSASocketA`/`WSASocketW`,
+`WSADuplicateSocketW` (same-process Wine-compatible protocol-info marker;
+cross-process duplication returns `WSAEINVAL`), `WSASendTo`/`WSARecvFrom`,
+`WSAAddressToStringA/W`, `WSAStringToAddressA/W`, `GetNameInfoW`, and
+`inet_ntop`/`inet_pton`. The targeted `winsock_extended_surface` test passed
+(1 passed, 0 failed), covering the same-process duplicate/reopen path and
+null-buffer error handling.
 
 Guest socket ids map to `windows::net::Socket` entries that own a real
 non-blocking `std::net::TcpStream`, `TcpListener` or `UdpSocket` whenever the

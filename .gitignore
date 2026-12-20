@@ -1,5 +1,6 @@
 cpu/target/
 target/
+.gatelock/
 *.zip
 !cpu/android/app/src/test/resources/archives/tiny_game.zip
 cpu/android/.gradle/

@@ -16,3 +16,4 @@ nexarch-audio.workspace = true
 nexarch-input.workspace = true
 gfx-core.workspace = true
 gfx-3d.workspace = true
+sha2.workspace = true

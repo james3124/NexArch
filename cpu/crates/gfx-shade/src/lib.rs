@@ -10,6 +10,8 @@
 //! fragment from `TriRec::normal`; the specular variant adds Blinn-Phong with a
 //! fixed view direction (the engine has no camera vector in `Fragment`).
 
+use std::sync::Arc;
+
 use gfx_core::{Handle, HandleArena, Rgba8, Vec3};
 use gfx_raster::{Fragment, NO_TEXTURE, RasterStats, Shade, TileTarget, TriRec};
 use gfx_tex::{Texture, Wrap};
@@ -31,6 +33,9 @@ pub enum Variant {
     Lit1SpecTex,
     LitVtxColor,
     Ui,
+    /// An executed DXBC pixel-shader program: material-key bits 8..15
+    /// select the slot in [`ShadeResources::ps_programs`].
+    DxbcPs,
 }
 
 impl Variant {
@@ -45,6 +50,7 @@ impl Variant {
             4 => Self::Lit1SpecTex,
             5 => Self::LitVtxColor,
             6 => Self::Ui,
+            7 => Self::DxbcPs,
             _ => Self::Unlit,
         }
     }
@@ -59,6 +65,7 @@ impl Variant {
             Self::Lit1SpecTex => 4,
             Self::LitVtxColor => 5,
             Self::Ui => 6,
+            Self::DxbcPs => 7,
         }
     }
 }
@@ -114,6 +121,11 @@ pub struct ShadeResources<'a> {
     /// Pixel-shader constant buffer 0 first vec4, applied as a tint by
     /// `dispatch` when it differs from identity.
     pub cb_tint: [f32; 4],
+    /// Per-frame DXBC pixel-shader program table for [`Variant::DxbcPs`]
+    /// triangles: material-key bits 8..15 select the slot. `None` (or an
+    /// out-of-range slot) means the registration path failed — the
+    /// triangle is skipped rather than painted with an approximation.
+    pub ps_programs: &'a [Option<Arc<dyn DxbcPs>>],
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +303,62 @@ impl<S: Shade> Shade for TintShader<S> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// DXBC pixel-shader programs
+// ---------------------------------------------------------------------------
+
+/// A compiled DXBC pixel-shader program, evaluated per fragment.
+///
+/// Implemented by the layer that owns the translated shader stream (the
+/// `nexarch-graphics` `ps_exec` module wraps it with its constant-buffer
+/// and texture-binding state); `gfx-shade` only needs the evaluation
+/// contract.
+pub trait DxbcPs: Send + Sync {
+    /// Evaluate one fragment.
+    ///
+    /// * `u`/`v` — perspective-correct texture coordinates;
+    /// * `color` — the interpolated vertex colour (f32, 0..1), the same
+    ///   value the material variants shade with;
+    /// * `tex` — the draw's bound texture handle (`TriRec.tex`,
+    ///   [`NO_TEXTURE`]-style sentinel when untextured) that `sample`
+    ///   instructions fetch through;
+    /// * `textures` — the engine texture arena for `sample` fetches.
+    ///
+    /// Returns the shader's output register, or `None` when the fragment
+    /// is discarded (the rasterizer then skips the pixel entirely).
+    fn eval(
+        &self,
+        u: f32,
+        v: f32,
+        color: [f32; 4],
+        tex: u64,
+        textures: &HandleArena<Texture>,
+    ) -> Option<[f32; 4]>;
+}
+
+/// [`Shade`] adapter running a [`DxbcPs`] program per fragment.
+struct DxbcPsShade<'a> {
+    program: &'a dyn DxbcPs,
+    textures: &'a HandleArena<Texture>,
+}
+
+impl Shade for DxbcPsShade<'_> {
+    fn shade(&self, tri: &TriRec, frag: &Fragment) -> Rgba8 {
+        // Only reached by callers that ignore discard; the rasterizer
+        // loop uses `shade_fragment`. Discard evaluates to opaque black
+        // so the value stays defined.
+        self.shade_fragment(tri, frag)
+            .unwrap_or_else(|| Rgba8::from_f32(0.0, 0.0, 0.0, 1.0))
+    }
+
+    fn shade_fragment(&self, tri: &TriRec, frag: &Fragment) -> Option<Rgba8> {
+        let color = bary_color(tri, frag).to_f32();
+        self.program
+            .eval(frag.u, frag.v, color, tri.tex, self.textures)
+            .map(|rgba| Rgba8::from_f32(rgba[0], rgba[1], rgba[2], rgba[3]))
+    }
+}
+
 fn dispatch(
     tri: &TriRec,
     res: &ShadeResources<'_>,
@@ -363,6 +431,24 @@ fn dispatch(
         }
         Variant::LitVtxColor => run(LitVtxColorShader, tri, target, stats, tint),
         Variant::Ui => run(UiShader, tri, target, stats, tint),
+        Variant::DxbcPs => {
+            // Bits 8..15 of the material key carry the program-table slot
+            // (the instruction-count byte is unused on this path). The
+            // executed program's output register is the fragment colour,
+            // so no tint modulation applies; blending still resolves in
+            // the rasterizer loop.
+            let slot =
+                usize::try_from((tri.mat >> 8) & 0xFF).unwrap_or(usize::MAX);
+            if let Some(Some(program)) = res.ps_programs.get(slot) {
+                let shader = DxbcPsShade {
+                    program: &**program,
+                    textures: res.textures,
+                };
+                run(shader, tri, target, stats, None);
+            }
+            // A missing slot means the registration path failed: skip the
+            // triangle rather than paint an approximation.
+        }
     }
 }
 
@@ -549,6 +635,7 @@ mod tests {
             textures: &arena,
             lighting: Lighting::default(),
             cb_tint: [0.5, 1.0, 1.0, 1.0],
+            ps_programs: &[],
         };
         let t = full_tile_tri(
             MaterialKey::new(Variant::Unlit, 0).0,
@@ -559,6 +646,104 @@ mod tests {
         let px = Rgba8::from_u32(buf[(2 * w + 2) as usize]);
         assert!((126..=129).contains(&px.r), "r={}", px.r);
         assert_eq!(px.g, 255);
+    }
+
+    struct MockPs {
+        /// `None` makes every fragment discard.
+        scale: Option<[f32; 4]>,
+    }
+
+    impl DxbcPs for MockPs {
+        fn eval(
+            &self,
+            _u: f32,
+            _v: f32,
+            color: [f32; 4],
+            _tex: u64,
+            _textures: &HandleArena<Texture>,
+        ) -> Option<[f32; 4]> {
+            self.scale
+                .map(|s| [color[0] * s[0], color[1] * s[1], color[2] * s[2], color[3]])
+        }
+    }
+
+    fn ps_resources<'a>(
+        arena: &'a HandleArena<Texture>,
+        programs: &'a [Option<Arc<dyn DxbcPs>>],
+    ) -> ShadeResources<'a> {
+        ShadeResources {
+            textures: arena,
+            lighting: Lighting::default(),
+            cb_tint: [1.0, 1.0, 1.0, 1.0],
+            ps_programs: programs,
+        }
+    }
+
+    #[test]
+    fn dxbc_ps_program_output_replaces_material_shading() {
+        let (w, h) = (32u32, 32u32);
+        let mut buf = vec![0u32; (w * h) as usize];
+        let mut target = make_target(&mut buf, w, h);
+        let mut stats = RasterStats::default();
+        let arena = HandleArena::new();
+        let programs: Vec<Option<Arc<dyn DxbcPs>>> = vec![Some(Arc::new(MockPs {
+            scale: Some([0.5, 0.25, 0.0, 1.0]),
+        }))];
+        let res = ps_resources(&arena, &programs);
+        // Slot 0 in material-key bits 8..15; the triangle colour is white,
+        // so the program output (0.5, 0.25, 0, 1) replaces it entirely.
+        let t = full_tile_tri(
+            MaterialKey::new(Variant::DxbcPs, 0).0,
+            NO_TEXTURE,
+            Rgba8::WHITE,
+        );
+        rasterize_tri(&t, &res, &mut target, &mut stats);
+        let px = Rgba8::from_u32(buf[(2 * w + 2) as usize]);
+        assert!((126..=129).contains(&px.r), "r={}", px.r);
+        assert!((62..=65).contains(&px.g), "g={}", px.g);
+        assert_eq!(px.b, 0);
+        assert_eq!(px.a, 255);
+    }
+
+    #[test]
+    fn dxbc_ps_discard_skips_pixel_and_depth() {
+        let (w, h) = (32u32, 32u32);
+        let mut buf = vec![0u32; (w * h) as usize];
+        let mut target = make_target(&mut buf, w, h);
+        let mut stats = RasterStats::default();
+        let arena = HandleArena::new();
+        let programs: Vec<Option<Arc<dyn DxbcPs>>> =
+            vec![Some(Arc::new(MockPs { scale: None }))];
+        let res = ps_resources(&arena, &programs);
+        let t = full_tile_tri(
+            MaterialKey::new(Variant::DxbcPs, 0).0,
+            NO_TEXTURE,
+            Rgba8::RED,
+        );
+        rasterize_tri(&t, &res, &mut target, &mut stats);
+        assert_eq!(
+            buf[(2 * w + 2) as usize], 0,
+            "discarded pixel was written"
+        );
+        assert_eq!(target.depth_at(2, 2), 0.0, "discarded depth was written");
+    }
+
+    #[test]
+    fn dxbc_ps_missing_slot_skips_the_triangle() {
+        let (w, h) = (32u32, 32u32);
+        let mut buf = vec![0u32; (w * h) as usize];
+        let mut target = make_target(&mut buf, w, h);
+        let mut stats = RasterStats::default();
+        let arena = HandleArena::new();
+        let programs: Vec<Option<Arc<dyn DxbcPs>>> = Vec::new();
+        let res = ps_resources(&arena, &programs);
+        let t = full_tile_tri(
+            MaterialKey::new(Variant::DxbcPs, 0).0,
+            NO_TEXTURE,
+            Rgba8::RED,
+        );
+        rasterize_tri(&t, &res, &mut target, &mut stats);
+        assert_eq!(buf[(2 * w + 2) as usize], 0, "missing slot must skip");
     }
 
     #[test]
@@ -572,6 +757,7 @@ mod tests {
             textures: &arena,
             lighting: Lighting::default(),
             cb_tint: [1.0, 1.0, 1.0, 1.0],
+            ps_programs: &[],
         };
 
         let t = full_tile_tri(
@@ -599,6 +785,7 @@ mod tests {
             textures: &arena,
             lighting: Lighting::default(),
             cb_tint: [1.0, 1.0, 1.0, 1.0],
+            ps_programs: &[],
         };
 
         let t = full_tile_tri(
@@ -626,6 +813,7 @@ mod tests {
             textures: &arena,
             lighting: Lighting::default(),
             cb_tint: [1.0, 1.0, 1.0, 1.0],
+            ps_programs: &[],
         };
 
         let t = full_tile_tri(
@@ -650,6 +838,7 @@ mod tests {
             textures: &arena,
             lighting: Lighting::default(),
             cb_tint: [1.0, 1.0, 1.0, 1.0],
+            ps_programs: &[],
         };
 
         let red = Rgba8::RED.to_u32();
@@ -703,6 +892,7 @@ mod tests {
             textures: &arena,
             lighting: Lighting::default(),
             cb_tint: [1.0, 1.0, 1.0, 1.0],
+            ps_programs: &[],
         };
 
         let tris = [
@@ -731,6 +921,7 @@ mod tests {
             textures: &arena,
             lighting: Lighting::default(),
             cb_tint: [1.0, 1.0, 1.0, 1.0],
+            ps_programs: &[],
         };
 
         // Normal faces away from the light: only ambient remains.

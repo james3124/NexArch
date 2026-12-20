@@ -1,15 +1,20 @@
 //! `nexarch-common` — vocabulary shared by every NexArch module.
 //!
 //! This crate is deliberately dependency-free. It defines the guest
-//! architecture, the error type, the guest-memory contract and a few numeric
-//! helpers. Higher layers (CPU translation, Windows compatibility, PE loading,
-//! graphics translation) agree on these types and nothing else.
+//! architecture, the error type, the guest-memory contract, the
+//! per-session compatibility-event aggregation ([`compat`]) and a few
+//! numeric helpers. Higher layers (CPU translation, Windows compatibility,
+//! PE loading, graphics translation) agree on these types and nothing else.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::missing_errors_doc)]
 #![allow(clippy::must_use_candidate)]
 #![allow(clippy::cast_possible_truncation)]
 #![allow(clippy::cast_sign_loss)]
+
+pub mod compat;
+
+pub use compat::{CompatEvent, CompatEventKind, CompatEventLog};
 
 use core::fmt;
 

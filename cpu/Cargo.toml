@@ -35,6 +35,7 @@ gfx-engine = { path = "crates/gfx-engine" }
 bytemuck = { version = "1.25", features = ["derive"] }
 libc = "0.2"
 jni = "0.21"
+sha2 = "0.10.9"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

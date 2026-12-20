@@ -27,6 +27,7 @@ pub mod d3d12;
 pub mod d3dcom;
 pub mod d3d9;
 pub mod dsound;
+pub mod dinput8;
 pub mod eh_frame;
 pub mod error_codes;
 pub mod exceptions;

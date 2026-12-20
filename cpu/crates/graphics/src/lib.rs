@@ -80,6 +80,7 @@ pub mod gl_shader;
 pub mod gl_tex;
 pub mod golden;
 pub mod opengl;
+pub mod ps_exec;
 pub mod rasterizer;
 pub mod residency;
 pub mod resources;
@@ -110,6 +111,7 @@ pub use textures::{
 mod d3d_common;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use device_state::{AddressMode, ComparisonFunc, SamplerState};
@@ -120,6 +122,7 @@ use gfx_engine::Device;
 use gfx_shade::{MaterialKey, Variant};
 use gfx_tex::Texture;
 use nexarch_common::{NexError, Result};
+use ps_exec::PsBinding;
 
 /// Re-exported state-model vocabulary (see the `device_state` module).
 pub use device_state::{
@@ -2096,6 +2099,21 @@ impl<S: Surface> GraphicsDevice<S> {
     /// Set the pixel-shader constant-buffer tint applied by the rasterizer.
     pub fn set_cb_tint(&mut self, tint: [f32; 4]) {
         self.engine.set_cb_tint(tint);
+    }
+
+    /// Register a DXBC pixel-shader binding (compiled program + CB0 rows)
+    /// in the engine's program table. Returns the stable slot that
+    /// `MaterialKey::new(Variant::DxbcPs, slot)` material keys reference on
+    /// draw commands, or `None` when the 256-slot table is full. The
+    /// caller owns slot lifecycle: re-register when CB0 or bindings
+    /// change; the table lives with the engine.
+    pub fn register_ps_program(&mut self, binding: PsBinding) -> Option<u32> {
+        let slot = self.engine.register_ps_program(Arc::new(binding))?;
+        self.current_trace.record(
+            trace::TraceEventKind::Resource,
+            format!("dxbc pixel-shader program registered (slot {slot})"),
+        );
+        Some(slot)
     }
 
     /// Consume the wrapper and return the engine device.

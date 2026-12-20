@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
 use nexarch_common::{GuestArch, GuestMemory, NexError, Protect, Result};
+use sha2::{Digest, Sha512};
 
 use crate::capability::{CapabilityLookup, lookup_capability};
 use crate::crypt32::CertContextAllocation;
@@ -42,6 +43,16 @@ const FIRST_MODULE_BASE: u64 = 0x7100_0000;
 const FIRST_PROC_ADDRESS: u64 = 0x8000_0000;
 const DEBUG_LOG_LIMIT: usize = 1024;
 const MAX_STRING: usize = 16 * 1024;
+
+// Wine-compatible WSAPROTOCOL_INFOW layout (include/winsock2.h). The
+// same-process duplicate marker is intentionally the same as Wine's.
+const WSA_PROTOCOL_INFO_W_SIZE: usize = 628;
+const WSA_PROTOCOL_INFO_SERVICE_FLAGS3_OFFSET: usize = 8;
+const WSA_PROTOCOL_INFO_SERVICE_FLAGS4_OFFSET: usize = 12;
+const WSA_PROTOCOL_INFO_ADDRESS_FAMILY_OFFSET: usize = 76;
+const WSA_PROTOCOL_INFO_SOCKET_TYPE_OFFSET: usize = 88;
+const WSA_PROTOCOL_INFO_PROTOCOL_OFFSET: usize = 92;
+const WSA_DUPLICATE_SOCKET_MAGIC: u32 = 0xff00_ff00;
 // scheduling requests replace host sleeping; no host blocking.
 
 /// Built-in exports of the emulated system DLLs.
@@ -478,6 +489,8 @@ pub enum ApiFn {
     CreateProcessA,
     /// `CreateProcessW`.
     CreateProcessW,
+    /// `CreateProcessAsUserW`.
+    CreateProcessAsUserW,
     /// `GetExitCodeProcess`.
     GetExitCodeProcess,
     /// `GetCommandLineW`.
@@ -923,6 +936,7 @@ impl ApiFn {
         ApiFn::TerminateProcess,
         ApiFn::CreateProcessA,
         ApiFn::CreateProcessW,
+        ApiFn::CreateProcessAsUserW,
         ApiFn::GetExitCodeProcess,
         ApiFn::GetCommandLineW,
         ApiFn::GetEnvironmentVariableW,
@@ -1255,6 +1269,7 @@ impl ApiFn {
             Self::TerminateProcess => "TerminateProcess",
             Self::CreateProcessA => "CreateProcessA",
             Self::CreateProcessW => "CreateProcessW",
+            Self::CreateProcessAsUserW => "CreateProcessAsUserW",
             Self::GetExitCodeProcess => "GetExitCodeProcess",
             Self::GetCommandLineW => "GetCommandLineW",
             Self::GetEnvironmentVariableW => "GetEnvironmentVariableW",
@@ -1639,6 +1654,7 @@ pub fn resolve(module: &str, name: &str) -> Option<ApiFn> {
         "terminateprocess" => ApiFn::TerminateProcess,
         "createprocessa" | "createprocess" => ApiFn::CreateProcessA,
         "createprocessw" => ApiFn::CreateProcessW,
+        "createprocessasuserw" => ApiFn::CreateProcessAsUserW,
         "getexitcodeprocess" => ApiFn::GetExitCodeProcess,
         "getcommandlinew" => ApiFn::GetCommandLineW,
         "getenvironmentvariablew" => ApiFn::GetEnvironmentVariableW,
@@ -1987,6 +2003,8 @@ pub struct Win32 {
     pub dsound: crate::dsound::Dsound,
     /// XInput controller state (vibration, keystrokes, enable flag).
     pub xinput: crate::xinput::Xinput,
+    /// DirectInput 8 COM objects and device state.
+    pub dinput8: crate::dinput8::Dinput8,
     /// Host input mirrored into the guest-facing XInput model.
     pub input: nexarch_input::InputState,
     /// Kernel32 compatibility-tail state (console, mappings, file locks).
@@ -2212,6 +2230,7 @@ impl Win32 {
             winmm: crate::winmm::Winmm::new(),
             dsound: crate::dsound::Dsound::new(),
             xinput: crate::xinput::Xinput::new(),
+            dinput8: crate::dinput8::Dinput8::new(),
             input: nexarch_input::InputState::new(),
             k32: crate::k32extra::K32State::new(),
             dll_search: crate::library::DllSearchState::new(),
@@ -2284,6 +2303,7 @@ impl Win32 {
         crate::winmm::register_winmm_modules(&mut win32);
         crate::dsound::register_dsound_modules(&mut win32);
         crate::xinput::register_xinput_modules(&mut win32);
+        crate::dinput8::register_dinput8_modules(&mut win32);
         crate::dbghelp::register_dbghelp_modules(&mut win32);
         crate::winhttp::register_winhttp_modules(&mut win32);
         crate::wininet::register_wininet_modules(&mut win32);
@@ -3073,6 +3093,9 @@ impl Win32 {
             ApiFn::TerminateProcess => self.terminate_process(args),
             ApiFn::CreateProcessA => self.create_process(args, false),
             ApiFn::CreateProcessW => self.create_process(args, true),
+            ApiFn::CreateProcessAsUserW => {
+                self.create_process(args.get(1..).unwrap_or(&[]), true)
+            }
             ApiFn::GetExitCodeProcess => self.get_exit_code_process(args),
             ApiFn::GetCommandLineW => {
                 self.last_error = 0;
@@ -3817,6 +3840,28 @@ impl Win32 {
     fn wsa_socket(&mut self, args: &[u64]) -> u64 {
         use crate::net::{AF_INET, AF_INET6, IPPROTO_TCP, IPPROTO_UDP, SOCK_DGRAM, SOCK_STREAM};
 
+        // Wine uses this marker to reopen a same-process duplicated socket
+        // before validating the ordinary address-family arguments.
+        let protocol_info = arg(args, 3);
+        if protocol_info != 0
+            && self
+                .memory
+                .read_u32(protocol_info + WSA_PROTOCOL_INFO_SERVICE_FLAGS4_OFFSET as u64)
+                .ok()
+                == Some(WSA_DUPLICATE_SOCKET_MAGIC)
+        {
+            let id = u64::from(
+                self.memory
+                    .read_u32(protocol_info + WSA_PROTOCOL_INFO_SERVICE_FLAGS3_OFFSET as u64)
+                    .unwrap_or(0),
+            );
+            if self.net.contains(id) {
+                self.last_error = 0;
+                return id;
+            }
+            return self.wsa_error(crate::net::WSAENOTSOCK);
+        }
+
         let family = arg(args, 0) as u16;
         let kind = arg(args, 1) as u32;
         let protocol = arg(args, 2) as u32;
@@ -4126,16 +4171,50 @@ impl Win32 {
         0
     }
 
-    /// `WSADuplicateSocketW`: same-process duplication is accepted; the
-    /// protocol-info block is zerofilled (no cross-process model).
+    /// `WSADuplicateSocketW`: same-process duplication uses Wine's
+    /// protocol-info marker. Cross-process handle duplication is not
+    /// modelled and fails honestly instead of returning a false success.
     fn wsa_duplicate_socket(&mut self, args: &[u64]) -> u64 {
         let id = arg(args, 0);
+        let process_id = arg(args, 1) as u32;
+        let info = arg(args, 2);
         if !self.net.contains(id) {
             return self.wsa_error(crate::net::WSAENOTSOCK);
         }
-        let info = arg(args, 2);
-        if info != 0 {
-            let _ = self.memory.write(info, &vec![0u8; 1024]);
+        if info == 0 {
+            return self.wsa_error(crate::net::WSAEFAULT);
+        }
+        if process_id != self.process_id {
+            return self.wsa_error(crate::net::WSAEINVAL);
+        }
+        let Ok(socket_id) = u32::try_from(id) else {
+            return self.wsa_error(crate::net::WSAEINVAL);
+        };
+        let Some((family, kind, protocol)) = self
+            .net
+            .get(id)
+            .map(|socket| (socket.family, socket.kind, socket.protocol))
+        else {
+            return self.wsa_error(crate::net::WSAENOTSOCK);
+        };
+        let mut bytes = [0u8; WSA_PROTOCOL_INFO_W_SIZE];
+        bytes[WSA_PROTOCOL_INFO_SERVICE_FLAGS3_OFFSET
+            ..WSA_PROTOCOL_INFO_SERVICE_FLAGS3_OFFSET + 4]
+            .copy_from_slice(&socket_id.to_le_bytes());
+        bytes[WSA_PROTOCOL_INFO_SERVICE_FLAGS4_OFFSET
+            ..WSA_PROTOCOL_INFO_SERVICE_FLAGS4_OFFSET + 4]
+            .copy_from_slice(&WSA_DUPLICATE_SOCKET_MAGIC.to_le_bytes());
+        bytes[WSA_PROTOCOL_INFO_ADDRESS_FAMILY_OFFSET
+            ..WSA_PROTOCOL_INFO_ADDRESS_FAMILY_OFFSET + 4]
+            .copy_from_slice(&u32::from(family).to_le_bytes());
+        bytes[WSA_PROTOCOL_INFO_SOCKET_TYPE_OFFSET
+            ..WSA_PROTOCOL_INFO_SOCKET_TYPE_OFFSET + 4]
+            .copy_from_slice(&kind.to_le_bytes());
+        bytes[WSA_PROTOCOL_INFO_PROTOCOL_OFFSET
+            ..WSA_PROTOCOL_INFO_PROTOCOL_OFFSET + 4]
+            .copy_from_slice(&protocol.to_le_bytes());
+        if self.memory.write(info, &bytes).is_err() {
+            return self.wsa_error(crate::net::WSAEFAULT);
         }
         0
     }
@@ -5998,11 +6077,16 @@ impl Win32 {
         };
         if param == 4 {
             // HP_HASHSIZE
+            let size = crypto_digest_size(algid);
+            if size == 0 {
+                self.last_error = 50; // ERROR_NOT_SUPPORTED
+                return 0;
+            }
             if out_len != 0 {
-                let _ = self.memory.write_u32(out_len, 20);
+                let _ = self.memory.write_u32(out_len, size as u32);
             }
             if out != 0 {
-                let _ = self.memory.write_u32(out, 20);
+                let _ = self.memory.write_u32(out, size as u32);
             }
             return 1;
         }
@@ -6011,13 +6095,9 @@ impl Win32 {
             self.last_error = 87; // ERROR_INVALID_PARAMETER
             return 0;
         }
-        let digest: Vec<u8> = match algid {
-            0x8004 => sha1(&data).to_vec(),
-            0x8003 => md5(&data).to_vec(),
-            _ => {
-                self.last_error = 50; // ERROR_NOT_SUPPORTED
-                return 0;
-            }
+        let Some(digest) = crypto_digest(algid, &data) else {
+            self.last_error = 50; // ERROR_NOT_SUPPORTED
+            return 0;
         };
         if out_len != 0 {
             let _ = self.memory.write_u32(out_len, digest.len() as u32);
@@ -10498,6 +10578,8 @@ impl Win32 {
                 let alg_name = self.read_cstring(alg_ptr, 128).unwrap_or_default();
                 let algid = match alg_name.to_ascii_uppercase().as_str() {
                     "SHA1" => 0x8004,
+                    "SHA256" => 0x800C,
+                    "SHA512" => 0x800E,
                     "MD5" => 0x8003,
                     "AES" => 0xAE50,
                     _ => 0,
@@ -10563,10 +10645,8 @@ impl Win32 {
                 else {
                     return Some(0xC000_0008); // STATUS_INVALID_HANDLE
                 };
-                let digest: Vec<u8> = if algid == 0x8003 {
-                    md5(&data).to_vec()
-                } else {
-                    sha1(&data).to_vec()
+                let Some(digest) = crypto_digest(algid, &data) else {
+                    return Some(0xC000_00BB); // STATUS_NOT_SUPPORTED
                 };
                 let count = out_len.min(digest.len());
                 if out != 0 && count > 0 {
@@ -14054,6 +14134,36 @@ fn sha256_digest(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// SHA-512 digest using the RustCrypto `sha2` implementation.
+fn sha512_digest(data: &[u8]) -> [u8; 64] {
+    let mut hasher = Sha512::new();
+    hasher.update(data);
+    hasher.finalize().into()
+}
+
+/// Digest size for a CryptoAPI/BCrypt algorithm identifier.
+fn crypto_digest_size(algid: u32) -> usize {
+    match algid {
+        0x8003 => 16,
+        0x8004 => 20,
+        0x800C => 32,
+        0x800E => 64,
+        _ => 0,
+    }
+}
+
+/// Compute a supported CryptoAPI/BCrypt digest, or `None` for an unsupported
+/// algorithm identifier.
+fn crypto_digest(algid: u32, data: &[u8]) -> Option<Vec<u8>> {
+    match algid {
+        0x8003 => Some(md5(data).to_vec()),
+        0x8004 => Some(sha1(data).to_vec()),
+        0x800C => Some(sha256_digest(data).to_vec()),
+        0x800E => Some(sha512_digest(data).to_vec()),
+        _ => None,
+    }
+}
+
 /// HMAC-SHA256 over concatenated parts (for PBKDF2).
 fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut block = [0u8; 64];
@@ -14521,6 +14631,28 @@ mod tests {
     }
 
     #[test]
+    fn create_process_as_user_delegates_to_create_process_w() {
+        let mut w = Win32::new();
+        let app = w.memory.allocate(64, Protect::ReadWrite).unwrap();
+        for (index, unit) in "C:\\game.exe"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .enumerate()
+        {
+            w.memory.write_u16(app + index as u64 * 2, unit).unwrap();
+        }
+        assert_eq!(
+            w.dispatch(
+                "advapi32.dll",
+                "CreateProcessAsUserW",
+                &[1, app, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ),
+            Some(1)
+        );
+        assert_eq!(w.children.len(), 1);
+    }
+
+    #[test]
     fn winsock_extended_surface() {
         let mut w = Win32::new();
         // WSASocketW (AF_INET=2, SOCK_DGRAM=2, IPPROTO_UDP=17).
@@ -14528,10 +14660,48 @@ mod tests {
             .dispatch("ws2_32.dll", "WSASocketW", &[2, 2, 17, 0, 0, 0])
             .unwrap();
         assert_ne!(sock, 0);
+        let protocol_info = w
+            .memory
+            .allocate(WSA_PROTOCOL_INFO_W_SIZE as u64, Protect::ReadWrite)
+            .unwrap();
         assert_eq!(
-            w.dispatch("ws2_32.dll", "WSADuplicateSocketW", &[sock, 0, 0]),
+            w.dispatch(
+                "ws2_32.dll",
+                "WSADuplicateSocketW",
+                &[sock, u64::from(w.process_id), protocol_info],
+            ),
             Some(0)
         );
+        assert_eq!(
+            w.memory
+                .read_u32(protocol_info + WSA_PROTOCOL_INFO_SERVICE_FLAGS4_OFFSET as u64)
+                .unwrap(),
+            WSA_DUPLICATE_SOCKET_MAGIC
+        );
+        assert_eq!(
+            w.dispatch(
+                "ws2_32.dll",
+                "WSASocketW",
+                &[
+                    u64::from(u32::MAX),
+                    u64::from(u32::MAX),
+                    u64::from(u32::MAX),
+                    protocol_info,
+                    0,
+                    0,
+                ],
+            ),
+            Some(sock)
+        );
+        assert_eq!(
+            w.dispatch(
+                "ws2_32.dll",
+                "WSADuplicateSocketW",
+                &[sock, u64::from(w.process_id), 0],
+            ),
+            Some(u64::MAX)
+        );
+        assert_eq!(w.last_error, crate::net::WSAEFAULT as u32);
         // inet_ntop / inet_pton roundtrip.
         let ip_bytes = w.memory.allocate(16, Protect::ReadWrite).unwrap();
         w.memory.write(ip_bytes, &[127, 0, 0, 1]).unwrap();
@@ -15860,6 +16030,31 @@ mod tests {
     }
 
     #[test]
+    fn cryptoapi_sha256_and_sha512() {
+        let mut w = Win32::new();
+        let data = w.memory.allocate(3, Protect::ReadWrite).unwrap();
+        w.memory.write(data, b"abc").unwrap();
+        for (algid, expected_hex) in [
+            (0x800C, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (0x800E, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"),
+        ] {
+            let hash = w.memory.allocate(8, Protect::ReadWrite).unwrap();
+            assert_eq!(w.call(ApiFn::CryptCreateHash, &[0, algid, 0, 0, hash]), 1);
+            let h = w.memory.read_u64(hash).unwrap();
+            assert_eq!(w.call(ApiFn::CryptHashData, &[h, data, 3, 0]), 1);
+            let expected = hex_bytes(expected_hex);
+            let digest = w.memory.allocate(expected.len() as u64, Protect::ReadWrite).unwrap();
+            let len = w.memory.allocate(4, Protect::ReadWrite).unwrap();
+            w.memory.write_u32(len, expected.len() as u32).unwrap();
+            assert_eq!(w.call(ApiFn::CryptGetHashParam, &[h, 2, digest, len, 0]), 1);
+            let mut got = vec![0u8; expected.len()];
+            w.memory.read(digest, &mut got).unwrap();
+            assert_eq!(got, expected, "algorithm {algid:#x}");
+            assert_eq!(w.call(ApiFn::CryptDestroyHash, &[h]), 1);
+        }
+    }
+
+    #[test]
     fn safe_array_create_index_and_put() {
         let mut w = Win32::new();
         // 2x3 VT_I4 array with lower bounds at 0.
@@ -16360,6 +16555,42 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn bcrypt_sha256_and_sha512() {
+        for (name, expected_hex) in [
+            ("SHA256", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            ("SHA512", "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"),
+        ] {
+            let mut w = Win32::new();
+            let alg = w.memory.allocate(8, Protect::ReadWrite).unwrap();
+            let name_ptr = w.memory.allocate(16, Protect::ReadWrite).unwrap();
+            w.memory.write(name_ptr, format!("{name}\0").as_bytes()).unwrap();
+            assert_eq!(
+                w.dispatch("bcrypt.dll", "BCryptOpenAlgorithmProvider", &[alg, name_ptr, 0, 0]),
+                Some(0)
+            );
+            let provider = w.memory.read_u64(alg).unwrap();
+            let hash = w.memory.allocate(8, Protect::ReadWrite).unwrap();
+            assert_eq!(
+                w.dispatch("bcrypt.dll", "BCryptCreateHash", &[provider, hash, 0, 0, 0, 0, 0]),
+                Some(0)
+            );
+            let h = w.memory.read_u64(hash).unwrap();
+            let data = w.memory.allocate(3, Protect::ReadWrite).unwrap();
+            w.memory.write(data, b"abc").unwrap();
+            assert_eq!(w.dispatch("bcrypt.dll", "BCryptHashData", &[h, data, 3, 0]), Some(0));
+            let expected = hex_bytes(expected_hex);
+            let digest = w.memory.allocate(expected.len() as u64, Protect::ReadWrite).unwrap();
+            assert_eq!(
+                w.dispatch("bcrypt.dll", "BCryptFinishHash", &[h, digest, expected.len() as u64, 0]),
+                Some(0)
+            );
+            let mut got = vec![0u8; expected.len()];
+            w.memory.read(digest, &mut got).unwrap();
+            assert_eq!(got, expected, "algorithm {name}");
+        }
     }
 
     fn hex_bytes(text: &str) -> Vec<u8> {

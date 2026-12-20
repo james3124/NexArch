@@ -1,0 +1,1 @@
+{"nodes": [{"id": "pkg_gfx_core", "label": "gfx-core", "file_type": "code", "type": "package", "ecosystem": "cargo", "source_file": "cpu/crates/gfx-core/Cargo.toml", "source_location": "L1"}], "edges": []}

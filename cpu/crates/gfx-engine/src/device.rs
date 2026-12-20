@@ -1,6 +1,7 @@
 //! The device: owns the surface, worker pool, caches, binner, and governor.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use gfx_2d::Renderer2D;
@@ -10,7 +11,7 @@ use gfx_core::{
 };
 use gfx_raster::{Binner, RasterStats, TriRec};
 use gfx_sched::Pool;
-use gfx_shade::Lighting;
+use gfx_shade::{DxbcPs, Lighting};
 use gfx_tex::{Texture, TextureCache};
 
 use crate::frame::Frame;
@@ -69,6 +70,9 @@ pub struct Device<S: Surface> {
     pub(crate) tris: Vec<TriRec>,
     pub(crate) lighting: Lighting,
     pub(crate) cb_tint: [f32; 4],
+    /// DXBC pixel-shader program table: `Variant::DxbcPs` triangles select
+    /// slots through material-key bits 8..15 (see `gfx_shade::dispatch`).
+    pub(crate) ps_programs: Vec<Option<Arc<dyn DxbcPs>>>,
     pub(crate) governor: Governor,
     pub(crate) adaptive: bool,
     pub(crate) thermal: ThermalStatus,
@@ -133,6 +137,7 @@ impl<S: Surface> Device<S> {
             tris,
             lighting,
             cb_tint: [1.0, 1.0, 1.0, 1.0],
+            ps_programs: Vec::new(),
             governor,
             adaptive: true,
             thermal: ThermalStatus::Nominal,
@@ -212,6 +217,33 @@ impl<S: Surface> Device<S> {
     /// Pixel-shader constant-buffer tint applied by the rasterizer.
     pub fn set_cb_tint(&mut self, tint: [f32; 4]) {
         self.cb_tint = tint;
+    }
+
+    /// Register a DXBC pixel-shader program; returns its stable table slot
+    /// (`None` when the 256-slot table is full). The graphics layer owns
+    /// slot reuse and clearing.
+    pub fn register_ps_program(&mut self, program: Arc<dyn DxbcPs>) -> Option<u32> {
+        if self.ps_programs.len() >= 256 {
+            return None;
+        }
+        self.ps_programs.push(Some(program));
+        u32::try_from(self.ps_programs.len() - 1).ok()
+    }
+
+    /// Clear one slot: triangles referencing it are skipped by dispatch.
+    pub fn clear_ps_program(&mut self, slot: u32) {
+        let Ok(index) = usize::try_from(slot) else {
+            return;
+        };
+        if let Some(entry) = self.ps_programs.get_mut(index) {
+            *entry = None;
+        }
+    }
+
+    /// Drop every registered program (the graphics layer rebuilds the
+    /// table when its program cache is reset).
+    pub fn clear_ps_programs(&mut self) {
+        self.ps_programs.clear();
     }
 
     pub fn set_lighting(&mut self, lighting: Lighting) {

@@ -175,6 +175,7 @@ pub static CAPABILITY_TABLE: &[ApiCapability] = &[
     ),
     implemented("CreateProcessA", ApiFamily::Process, ApiFn::CreateProcessA),
     implemented("CreateProcessW", ApiFamily::Process, ApiFn::CreateProcessW),
+    implemented("CreateProcessAsUserW", ApiFamily::Process, ApiFn::CreateProcessAsUserW),
     implemented(
         "GetCommandLineA",
         ApiFamily::Process,
