@@ -95,7 +95,7 @@ jobs:
           readelf -lW "$SO" | grep -E "LOAD.*0x4000" >/dev/null
         working-directory: cpu
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: gradle assemble
         run: |
